@@ -20,7 +20,9 @@ Muse内アプリ「油絵写真仕上げ」のローカル／GitHub版として�
 
 ## 使い方
 
-`index.html` をブラウザで開くだけで動きます（サーバー不要）。
+ローカルではリポジトリのルートで `python3 -m http.server 8000` を実行し、
+`http://localhost:8000/` をブラウザで開いてください。ES modules はブラウザの
+セキュリティ制約により `file://` からは読み込めません。
 GitHub Pages でもそのまま動きます（相対パスのみ使用）。
 
 ### 1枚仕上げ
@@ -76,6 +78,12 @@ GitHub Pages でもそのまま動きます（相対パスのみ使用）。
 
 ## ファイル構成
 
-- `index.html` … 画面
+- `index.html` … 画面と起動用 module script
 - `style.css` … Material Design 3 風スタイル（ライト／ダーク、スマホ対応）
-- `app.js` … 全処理（射影変換、色調整、特徴点追い込み、合成、メタデータ除去）
+- `src/main.js` … 起動、タブ、ドラッグ＆ドロップ、貼り付けの連携
+- `src/math.js` … DOM／Canvas に依存しない行列・射影変換・幾何計算
+- `src/image-processing.js` … 画像の読み込み、Canvas 処理、色調整、メタデータ除去
+- `src/alignment.js` … 特徴点検出・対応付け・位置合わせ
+- `src/single-editor.js` … 1枚仕上げ画面と操作
+- `src/composite-editor.js` … 複数枚合成画面と操作
+- `src/samples.js` … 合成デモ画像の生成

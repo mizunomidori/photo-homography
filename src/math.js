@@ -1,0 +1,42 @@
+export const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+export const lerp=(a,b,t)=>a+(b-a)*t;
+
+export function solveLinear(A,b){const n=b.length,M=A.map((r,i)=>[...r,b[i]]);
+  for(let c=0;c<n;c++){let p=c;for(let r=c+1;r<n;r++)if(Math.abs(M[r][c])>Math.abs(M[p][c]))p=r;
+    if(Math.abs(M[p][c])<1e-12)return null;[M[c],M[p]]=[M[p],M[c]];
+    const d=M[c][c];for(let j=c;j<=n;j++)M[c][j]/=d;
+    for(let r=0;r<n;r++){if(r===c)continue;const f=M[r][c];if(f)for(let j=c;j<=n;j++)M[r][j]-=f*M[c][j];}}
+  return M.map(r=>r[n]);}
+
+export function homography(src,dst){const A=[],b=[];
+  for(let i=0;i<4;i++){const{x,y}=src[i],{x:u,y:v}=dst[i];
+    A.push([x,y,1,0,0,0,-u*x,-u*y]);b.push(u);
+    A.push([0,0,0,x,y,1,-v*x,-v*y]);b.push(v);}
+  const h=solveLinear(A,b);return h?[...h,1]:null;}
+
+export function applyH(h,x,y){const w=h[6]*x+h[7]*y+h[8];
+  return{x:(h[0]*x+h[1]*y+h[2])/w,y:(h[3]*x+h[4]*y+h[5])/w};}
+
+export function invertH(h){const[a,b,c,d,e,f,g,i,j]=h;
+  const A=e*j-f*i,B=c*i-b*j,C=b*f-c*e,D=f*g-d*j,E=a*j-c*g,F=c*d-a*f,G=d*i-e*g,H=b*g-a*i,I=a*e-b*d;
+  const det=a*A+b*D+c*G;if(!det)return null;
+  return[A/det,B/det,C/det,D/det,E/det,F/det,G/det,H/det,I/det];}
+
+export function quadAspect(quad,sw,sh){const p=quad.map(q=>({x:q.x*sw,y:q.y*sh}));
+  const d=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
+  const w=(d(p[0],p[1])+d(p[3],p[2]))/2,h=(d(p[0],p[3])+d(p[1],p[2]))/2;
+  return h>0?w/h:1;}
+
+export function defaultCorners(){return[{x:.08,y:.08},{x:.92,y:.08},{x:.92,y:.92},{x:.08,y:.92}];}
+
+export function estimateHomographyDLT(pairs){
+  const n=8,AtA=Array.from({length:n},()=>new Array(n).fill(0)),Atb=new Array(n).fill(0);
+  pairs.forEach(({from,to})=>{
+    const{x,y}=from,{x:u,y:v}=to;
+    const rows=[[[x,y,1,0,0,0,-u*x,-u*y],u],[[0,0,0,x,y,1,-v*x,-v*y],v]];
+    rows.forEach(([row,rhs])=>{
+      for(let i=0;i<n;i++){Atb[i]+=row[i]*rhs;for(let j=0;j<n;j++)AtA[i][j]+=row[i]*row[j];}});});
+  const h=solveLinear(AtA,Atb);return h?[...h,1]:null;}
+
+export function median(arr){if(!arr.length)return 0;const s=[...arr].sort((a,b)=>a-b);
+  return s[Math.floor(s.length/2)];}
