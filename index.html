@@ -86,6 +86,21 @@
         <span class="note">画像上の白または灰色の無彩色部分をクリックします。</span>
       </div>
       <p id="whiteBalanceStatus" class="status" role="status" aria-live="polite"></p>
+      <h3>設定プリセット</h3>
+      <p class="note">調整・フレーミング設定だけをこのブラウザーに保存します。画像データは保存・書き出しされません。</p>
+      <div class="row">
+        <input id="presetName" type="text" maxlength="60" placeholder="プリセット名" aria-label="プリセット名">
+        <button id="savePreset" class="btn tonal" type="button">現在の設定を保存</button>
+        <select id="presetSelect" aria-label="保存済みプリセット">
+          <option value="">保存済みプリセットを選択</option>
+        </select>
+        <button id="applyPreset" class="btn text" type="button" disabled>適用</button>
+        <button id="exportPreset" class="btn text" type="button" disabled>JSONを書き出す</button>
+        <button id="importPresetButton" class="btn text" type="button">JSONを読み込む</button>
+        <input id="importPresetFile" type="file" accept="application/json,.json" hidden>
+        <button id="deletePreset" class="btn text" type="button" disabled>削除</button>
+      </div>
+      <p id="presetStatus" class="status" role="status" aria-live="polite"></p>
       <div class="row">
         <button id="autoAdjust" class="btn tonal"><span class="mdi mdi-tune-variant"></span> 自動補正</button>
         <button id="resetAdjust" class="btn text">色調整をリセット</button>

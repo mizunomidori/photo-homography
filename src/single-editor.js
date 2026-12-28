@@ -5,6 +5,9 @@ import {
   MAX_COMPOSITE_EDGE
 } from "./image-processing.js";
 import {createHistory} from "./history.js";
+import {
+  createPreset,loadPresetCollection,parsePresetJson,serializePreset,storePresetCollection,upsertPreset
+} from "./presets.js";
 import {createRequestToken} from "./request-token.js";
 
 const $=id=>document.getElementById(id);
@@ -14,6 +17,9 @@ export function createSingleEditor(){
   const adjust=createAdjustments(),sliderEls={};
   const singleLoadRequest=createRequestToken();
   let previewTimer=null,whiteBalancePicking=false;
+  let savedPresets=[];
+  try{savedPresets=loadPresetCollection();}
+  catch(error){$("presetStatus").textContent="保存済みプリセットを読み込めませんでした："+error.message;}
 
   function captureHistoryState(){
     return{
@@ -43,6 +49,70 @@ export function createSingleEditor(){
   function redo(){
     const snapshot=history.redo();if(!snapshot)return false;
     applyHistoryState(snapshot);return true;}
+  function capturePresetSettings(){
+    return{
+      adjustments:{...adjust},corners:state.corners.map(({x,y})=>({x,y})),
+      preset:state.preset,aspect:$("aspectSel").value,margin:parseFloat($("marginRange").value),
+      background:document.querySelector('input[name=bgMode]:checked').value,
+      fill:$("fillColor").value,size:$("sizeSel").value,format:$("formatSel").value
+    };}
+  function selectedPreset(){
+    return savedPresets.find(preset=>preset.name===$("presetSelect").value)||null;}
+  function refreshPresetOptions(selectedName=""){
+    const select=$("presetSelect");select.replaceChildren();
+    const placeholder=document.createElement("option");
+    placeholder.value="";placeholder.textContent="保存済みプリセットを選択";select.append(placeholder);
+    savedPresets.forEach(preset=>{
+      const option=document.createElement("option");
+      option.value=preset.name;option.textContent=preset.name;select.append(option);});
+    select.value=savedPresets.some(preset=>preset.name===selectedName)?selectedName:"";
+    const hasSelection=Boolean(selectedPreset());
+    $("applyPreset").disabled=!hasSelection;
+    $("exportPreset").disabled=!hasSelection;
+    $("deletePreset").disabled=!hasSelection;}
+  function persistPresets(next,selectedName,message){
+    try{
+      savedPresets=storePresetCollection(next);
+      refreshPresetOptions(selectedName);
+      $("presetStatus").textContent=message;
+      return true;
+    }catch(error){$("presetStatus").textContent="プリセットを保存できませんでした："+error.message;return false;}}
+  function applyPreset(preset){
+    const settings=preset.settings;
+    Object.assign(adjust,settings.adjustments);
+    if(settings.corners)state.corners=settings.corners.map(({x,y})=>({x,y}));
+    state.preset=settings.preset;
+    $("aspectSel").value=settings.aspect;$("marginRange").value=settings.margin;
+    $("marginVal").textContent=settings.margin+"%";
+    document.querySelectorAll('input[name=bgMode]').forEach(input=>input.checked=input.value===settings.background);
+    $("fillColor").value=settings.fill;$("sizeSel").value=settings.size;$("formatSel").value=settings.format;
+    document.querySelectorAll("#presetChips .chipbtn").forEach(button=>
+      button.classList.toggle("active",button.dataset.preset===state.preset));
+    syncAdjustUI();drawOverlay();history.endCoalescing();recordHistory();schedulePreview();
+    $("presetStatus").textContent="「"+preset.name+"」を適用しました。各設定は引き続き編集できます。";}
+  function saveCurrentPreset(){
+    try{
+      const preset=createPreset($("presetName").value,capturePresetSettings());
+      const next=upsertPreset(savedPresets,preset);
+      persistPresets(next,preset.name,"「"+preset.name+"」をこのブラウザーに保存しました。");
+    }catch(error){$("presetStatus").textContent="プリセットを保存できませんでした："+error.message;}}
+  function exportSelectedPreset(){
+    const preset=selectedPreset();if(!preset)return;
+    let url;
+    try{
+      const blob=new Blob([serializePreset(preset)],{type:"application/json"});
+      url=URL.createObjectURL(blob);
+      const link=document.createElement("a");link.href=url;link.download="adjustment-preset.json";link.click();
+      $("presetStatus").textContent="「"+preset.name+"」をJSONで書き出しました。";
+    }catch(error){$("presetStatus").textContent="JSONを書き出せませんでした："+error.message;}
+    finally{if(url)setTimeout(()=>URL.revokeObjectURL(url),4000);}}
+  async function importPresetFile(file){
+    try{
+      const imported=parsePresetJson(await file.text());
+      const next=imported.reduce(upsertPreset,savedPresets);
+      if(persistPresets(next,imported[0].name,imported.length+"件のプリセットを読み込みました。"))
+        $("presetName").value=imported[0].name;
+    }catch(error){$("presetStatus").textContent="JSONを読み込めませんでした："+error.message;}}
 
   function paintingAspect(){return state.source?quadAspect(state.corners,state.source.width,state.source.height):1;}
   function targetAspect(){
@@ -265,7 +335,23 @@ export function createSingleEditor(){
     $("marginRange").addEventListener(event,()=>history.endCoalescing()));
   document.querySelectorAll('input[name=bgMode]').forEach(r=>r.onchange=()=>{recordHistory();schedulePreview();});
   document.querySelectorAll("#presetChips .chipbtn").forEach(b=>b.onclick=()=>setPreset(b.dataset.preset));
+  $("presetSelect").onchange=()=>{
+    const preset=selectedPreset();
+    if(preset)$("presetName").value=preset.name;
+    refreshPresetOptions(preset?.name||"");};
+  $("savePreset").onclick=saveCurrentPreset;
+  $("applyPreset").onclick=()=>{const preset=selectedPreset();if(preset)applyPreset(preset);};
+  $("exportPreset").onclick=exportSelectedPreset;
+  $("importPresetButton").onclick=()=>$("importPresetFile").click();
+  $("importPresetFile").onchange=async e=>{
+    const file=e.target.files[0];
+    if(file)await importPresetFile(file);
+    e.target.value="";};
+  $("deletePreset").onclick=()=>{
+    const preset=selectedPreset();if(!preset)return;
+    persistPresets(savedPresets.filter(item=>item.name!==preset.name),"","「"+preset.name+"」を削除しました。");};
   $("downloadBtn").onclick=downloadExport;
+  refreshPresetOptions();
   setupCornerDragging();
   updateHistoryButtons();
 
