@@ -48,6 +48,8 @@
       <div class="row">
         <button id="autoDetect" class="btn tonal"><span class="mdi mdi-auto-fix"></span> 四隅を自動検出（目安）</button>
         <button id="resetCorners" class="btn text">四隅をリセット</button>
+        <button id="singleUndo" class="btn text" type="button" disabled title="Ctrl/Cmd+Z">元に戻す</button>
+        <button id="singleRedo" class="btn text" type="button" disabled title="Ctrl/Cmd+Shift+Z">やり直す</button>
       </div>
       <p class="note">丸いハンドルをドラッグ。ドラッグ中は拡大鏡が出ます。自動検出はエッジ検出による古典的画像処理で、学習済みAIモデルではありません。</p>
     </div>
@@ -129,6 +131,10 @@
         <div class="row center"><button id="sampleBtn" class="btn tonal"><span class="mdi mdi-image-multiple-outline"></span> サンプル3枚で試す</button></div>
       </div>
       <p id="compStatus" class="status" role="status"></p>
+      <div id="compHistoryControls" class="row" hidden>
+        <button id="compUndo" class="btn text" type="button" disabled title="Ctrl/Cmd+Z">元に戻す</button>
+        <button id="compRedo" class="btn text" type="button" disabled title="Ctrl/Cmd+Shift+Z">やり直す</button>
+      </div>
       <div id="compItems"></div>
       <div class="grid" id="compControls" hidden>
         <label>合成方法

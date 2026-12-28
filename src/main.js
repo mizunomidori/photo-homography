@@ -19,6 +19,19 @@ const composite=createCompositeEditor({
 $("tabSingle").onclick=()=>switchTab(false);
 $("tabComposite").onclick=()=>switchTab(true);
 
+window.addEventListener("keydown",event=>{
+  if(!(event.ctrlKey||event.metaKey)||event.altKey)return;
+  const key=event.key.toLowerCase();
+  const redo=key==="y"||(key==="z"&&event.shiftKey);
+  if(key!=="z"&&key!=="y")return;
+  const target=event.target,tag=target?.tagName?.toLowerCase();
+  if(target?.isContentEditable||tag==="textarea")return;
+  if(tag==="input"&&!["range","checkbox","radio","button"].includes(target.type))return;
+  event.preventDefault();
+  const editor=$("compositeView").hidden?single:composite;
+  if(redo)editor.redo();else editor.undo();
+});
+
 let dragDepth=0;
 window.addEventListener("dragenter",e=>{e.preventDefault();dragDepth++;$("dragOverlay").hidden=false;});
 window.addEventListener("dragleave",e=>{dragDepth--;if(dragDepth<=0)$("dragOverlay").hidden=true;});

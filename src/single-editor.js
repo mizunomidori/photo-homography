@@ -4,6 +4,7 @@ import {
   canvasToBlob,loadImageFile,resizeCanvas,sampleWhiteBalance,stripJpegMetadata,stripPngMetadata,warpQuad,
   MAX_COMPOSITE_EDGE
 } from "./image-processing.js";
+import {createHistory} from "./history.js";
 import {createRequestToken} from "./request-token.js";
 
 const $=id=>document.getElementById(id);
@@ -13,6 +14,35 @@ export function createSingleEditor(){
   const adjust=createAdjustments(),sliderEls={};
   const singleLoadRequest=createRequestToken();
   let previewTimer=null,whiteBalancePicking=false;
+
+  function captureHistoryState(){
+    return{
+      corners:state.corners.map(({x,y})=>({x,y})),adjust:{...adjust},preset:state.preset,
+      aspect:$("aspectSel").value,margin:$("marginRange").value,
+      background:document.querySelector('input[name=bgMode]:checked').value,
+      fill:$("fillColor").value,size:$("sizeSel").value,format:$("formatSel").value
+    };}
+  const history=createHistory(captureHistoryState());
+  function updateHistoryButtons(){
+    $("singleUndo").disabled=!history.canUndo;$("singleRedo").disabled=!history.canRedo;}
+  function recordHistory(key=null){
+    history.record(captureHistoryState(),key);updateHistoryButtons();}
+  function applyHistoryState(snapshot){
+    state.corners=snapshot.corners.map(({x,y})=>({x,y}));
+    Object.assign(adjust,snapshot.adjust);state.preset=snapshot.preset;
+    $("aspectSel").value=snapshot.aspect;$("marginRange").value=snapshot.margin;
+    $("marginVal").textContent=snapshot.margin+"%";
+    document.querySelectorAll('input[name=bgMode]').forEach(input=>input.checked=input.value===snapshot.background);
+    $("fillColor").value=snapshot.fill;$("sizeSel").value=snapshot.size;$("formatSel").value=snapshot.format;
+    document.querySelectorAll("#presetChips .chipbtn").forEach(button=>
+      button.classList.toggle("active",button.dataset.preset===state.preset));
+    syncAdjustUI();drawOverlay();schedulePreview();updateHistoryButtons();}
+  function undo(){
+    const snapshot=history.undo();if(!snapshot)return false;
+    applyHistoryState(snapshot);return true;}
+  function redo(){
+    const snapshot=history.redo();if(!snapshot)return false;
+    applyHistoryState(snapshot);return true;}
 
   function paintingAspect(){return state.source?quadAspect(state.corners,state.source.width,state.source.height):1;}
   function targetAspect(){
@@ -79,6 +109,7 @@ export function createSingleEditor(){
       ctx.lineWidth=3;ctx.strokeStyle="#fff";ctx.stroke();});}
   function setSource(canvas,base){
     state.source=canvas;if(base)state.fileBase=base;
+    history.reset(captureHistoryState());updateHistoryButtons();
     whiteBalancePicking=false;
     $("whiteBalancePicker").setAttribute("aria-pressed","false");
     $("overlayCanvas").style.cursor="";
@@ -140,7 +171,7 @@ export function createSingleEditor(){
           if(!sample.samples){
             $("whiteBalanceStatus").textContent="補正できませんでした。有効な画素がありません。白飛び/黒つぶれの少ない部分を選んでください。";
             return;}
-          adjust.temperature=sample.temperature;syncAdjustUI();schedulePreview();
+          adjust.temperature=sample.temperature;syncAdjustUI();recordHistory();schedulePreview();
           const warnings=[];
           if(sample.clipped)warnings.push("白飛び/黒つぶれの画素 "+sample.clipped+" 個を除外");
           if(sample.transparent)warnings.push("透明画素 "+sample.transparent+" 個を除外");
@@ -154,7 +185,7 @@ export function createSingleEditor(){
       ov.setPointerCapture(e.pointerId);move(e);});
     function move(e){
       if(dragIdx<0)return;const p=pos(e);
-      state.corners[dragIdx]=p;drawOverlay();schedulePreview();
+      state.corners[dragIdx]=p;recordHistory("corners");drawOverlay();schedulePreview();
       const mag=$("magnifier");mag.hidden=false;
       const stage=$("stage").getBoundingClientRect();
       mag.style.left=clamp(e.clientX-stage.left-70,0,stage.width-140)+"px";
@@ -164,7 +195,7 @@ export function createSingleEditor(){
       mc.drawImage(src,p.x*src.width-70/zoom,p.y*src.height-70/zoom,140/zoom,140/zoom,0,0,140,140);
       mc.strokeStyle="#cfbcff";mc.beginPath();mc.moveTo(70,0);mc.lineTo(70,140);mc.moveTo(0,70);mc.lineTo(140,70);mc.stroke();}
     ov.addEventListener("pointermove",move);
-    const end=()=>{dragIdx=-1;$("magnifier").hidden=true;};
+    const end=()=>{dragIdx=-1;history.endCoalescing();$("magnifier").hidden=true;};
     ov.addEventListener("pointerup",end);ov.addEventListener("pointercancel",end);}
 
   function syncAdjustUI(){Object.keys(sliderEls).forEach(k=>{
@@ -174,7 +205,7 @@ export function createSingleEditor(){
     document.querySelectorAll("#presetChips .chipbtn").forEach(b=>b.classList.toggle("active",b.dataset.preset===name));
     if(name==="x"){$("sizeSel").value="1600";$("formatSel").value="jpeg";}
     if(name.startsWith("ig"))$("formatSel").value="jpeg";
-    schedulePreview();}
+    recordHistory();schedulePreview();}
   async function downloadExport(){
     const button=$("downloadBtn"),status=$("exportStatus");
     button.disabled=true;button.setAttribute("aria-busy","true");status.textContent="書き出し中…";
@@ -196,11 +227,12 @@ export function createSingleEditor(){
       button.disabled=false;button.removeAttribute("aria-busy");}}
 
   $("fileInput").onchange=e=>{if(e.target.files[0])handleSingleFile(e.target.files[0]);};
+  $("singleUndo").onclick=undo;$("singleRedo").onclick=redo;
   $("autoDetect").onclick=()=>{if(!state.source)return;
     const q=autoDetectCorners(state.source);
-    if(q){state.corners=q;drawOverlay();schedulePreview();$("singleStatus").textContent="四隅を自動検出しました（目安）。ずれている角は手で直してください。";}
+    if(q){state.corners=q;recordHistory();drawOverlay();schedulePreview();$("singleStatus").textContent="四隅を自動検出しました（目安）。ずれている角は手で直してください。";}
     else $("singleStatus").textContent="自動検出できませんでした。四隅を手で合わせてください。";};
-  $("resetCorners").onclick=()=>{state.corners=defaultCorners();drawOverlay();schedulePreview();};
+  $("resetCorners").onclick=()=>{state.corners=defaultCorners();recordHistory();drawOverlay();schedulePreview();};
   $("whiteBalancePicker").setAttribute("aria-pressed","false");
   $("whiteBalancePicker").onclick=()=>{
     whiteBalancePicking=!whiteBalancePicking;
@@ -213,25 +245,35 @@ export function createSingleEditor(){
     const lab=document.createElement("label");lab.innerHTML=label+" <span>0</span>";
     const input=document.createElement("input");
     input.type="range";input.min=min;input.max=max;input.step=key==="rotation"||key==="tilt"?0.1:1;input.value=0;
-    input.oninput=()=>{adjust[key]=parseFloat(input.value);lab.querySelector("span").textContent=input.value;schedulePreview();};
+    input.oninput=()=>{adjust[key]=parseFloat(input.value);lab.querySelector("span").textContent=input.value;
+      recordHistory("adjust:"+key);schedulePreview();};
+    ["pointerup","pointercancel","change","keyup","blur"].forEach(event=>
+      input.addEventListener(event,()=>history.endCoalescing()));
     lab.append(input);$("adjustSliders").append(lab);sliderEls[key]={input,label:lab.querySelector("span")};});
   $("autoAdjust").onclick=()=>{if(state.source){
     const source=resizeCanvas(state.source,MAX_COMPOSITE_EDGE);
-    autoAdjustValues(renderOutput(600,source)||source,adjust);syncAdjustUI();schedulePreview();}};
-  $("resetAdjust").onclick=()=>{ADJUST_DEFS.forEach(d=>adjust[d[0]]=d[4]);syncAdjustUI();schedulePreview();};
+    autoAdjustValues(renderOutput(600,source)||source,adjust);syncAdjustUI();recordHistory();schedulePreview();}};
+  $("resetAdjust").onclick=()=>{ADJUST_DEFS.forEach(d=>adjust[d[0]]=d[4]);syncAdjustUI();recordHistory();schedulePreview();};
   $("compareToggle").onchange=e=>{state.compare=e.target.checked;updatePreview();};
   $("previewCanvas").addEventListener("pointerdown",()=>{if(state.source){state.compare=true;updatePreview();}});
   $("previewCanvas").addEventListener("pointerup",()=>{state.compare=$("compareToggle").checked;updatePreview();});
   ["aspectSel","fillColor","sizeSel","formatSel"].forEach(id=>$(id).onchange=()=>{
-    if(id==="aspectSel"&&state.preset!=="custom")setPreset("custom");schedulePreview();});
-  $("marginRange").oninput=e=>{$("marginVal").textContent=e.target.value+"%";schedulePreview();};
-  document.querySelectorAll('input[name=bgMode]').forEach(r=>r.onchange=schedulePreview);
+    if(id==="aspectSel"&&state.preset!=="custom"){setPreset("custom");return;}
+    recordHistory();schedulePreview();});
+  $("marginRange").oninput=e=>{$("marginVal").textContent=e.target.value+"%";recordHistory("margin");schedulePreview();};
+  ["pointerup","pointercancel","change","keyup","blur"].forEach(event=>
+    $("marginRange").addEventListener(event,()=>history.endCoalescing()));
+  document.querySelectorAll('input[name=bgMode]').forEach(r=>r.onchange=()=>{recordHistory();schedulePreview();});
   document.querySelectorAll("#presetChips .chipbtn").forEach(b=>b.onclick=()=>setPreset(b.dataset.preset));
   $("downloadBtn").onclick=downloadExport;
   setupCornerDragging();
+  updateHistoryButtons();
 
   return{
     setSource,
     handleSingleFile,
-    setStatus(message){$("singleStatus").textContent=message;}
+    setStatus(message){$("singleStatus").textContent=message;},
+    undo,redo,
+    canUndo(){return history.canUndo;},
+    canRedo(){return history.canRedo;}
   };}

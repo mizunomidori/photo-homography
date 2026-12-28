@@ -3,12 +3,46 @@ import {autoDetectCorners,MAX_COMPOSITE_EDGE,MAX_IMAGE_PIXELS,resizeCanvas,warpQ
 import {refineAlignment,warpByHomography} from "./alignment.js";
 import {createSamplePhotos} from "./samples.js";
 import {canAddCompositeImage,createCompositeState,invalidateCompositeState} from "./composite-state.js";
+import {createHistory} from "./history.js";
 
 const $=id=>document.getElementById(id);
 
 export function createCompositeEditor({setSingleSource,setSingleStatus,switchTab}){
   const comp=createCompositeState();
   let compLoadQueue=Promise.resolve();
+  let nextHistoryId=0;
+  function captureHistoryState(){
+    return{
+      items:comp.items.map(item=>({
+        corners:item.corners.map(({x,y})=>({x,y})),dx:item.dx,dy:item.dy
+      })),
+      method:$("compMethod").value
+    };}
+  const history=createHistory(captureHistoryState());
+  function updateHistoryButtons(){
+    $("compHistoryControls").hidden=comp.items.length===0;
+    $("compUndo").disabled=!history.canUndo;$("compRedo").disabled=!history.canRedo;}
+  function recordHistory(key=null){
+    history.record(captureHistoryState(),key);updateHistoryButtons();}
+  function applyHistoryState(snapshot){
+    const previous=captureHistoryState();
+    const alignmentsChanged=JSON.stringify(previous.items)!==JSON.stringify(snapshot.items);
+    const methodChanged=previous.method!==snapshot.method;
+    comp.items.forEach((item,index)=>{
+      item.corners=snapshot.items[index].corners.map(({x,y})=>({x,y}));
+      item.dx=snapshot.items[index].dx;item.dy=snapshot.items[index].dy;});
+    $("compMethod").value=snapshot.method;
+    if(alignmentsChanged)invalidateComposite();
+    renderCompItems();
+    if(!alignmentsChanged&&methodChanged&&comp.warped.length){
+      comp.result=compositeCanvases(comp.warped,$("compMethod").value);showCompPreview();}
+    updateHistoryButtons();}
+  function undo(){
+    const snapshot=history.undo();if(!snapshot)return false;
+    applyHistoryState(snapshot);return true;}
+  function redo(){
+    const snapshot=history.redo();if(!snapshot)return false;
+    applyHistoryState(snapshot);return true;}
 
   function invalidateComposite(){
     if(!invalidateCompositeState(comp))return;
@@ -17,8 +51,8 @@ export function createCompositeEditor({setSingleSource,setSingleStatus,switchTab
   function addCompItem(canvas,name){
     if(!canAddCompositeImage(comp.items,canvas))return false;
     invalidateComposite();
-    const item={canvas,name,corners:autoDetectCorners(canvas)||defaultCorners(),dx:0,dy:0,resultText:""};
-    comp.items.push(item);renderCompItems();return true;}
+    const item={historyId:++nextHistoryId,canvas,name,corners:autoDetectCorners(canvas)||defaultCorners(),dx:0,dy:0,resultText:""};
+    comp.items.push(item);renderCompItems();history.reset(captureHistoryState());updateHistoryButtons();return true;}
   function renderCompItems(){
     const wrap=$("compItems");wrap.innerHTML="";
     comp.items.forEach((item,idx)=>{
@@ -50,15 +84,22 @@ export function createCompositeEditor({setSingleSource,setSingleStatus,switchTab
       ov.addEventListener("pointermove",e=>{
         if(drag<0)return;const r=ov.getBoundingClientRect();
         item.corners[drag]={x:clamp((e.clientX-r.left)/r.width,0,1),y:clamp((e.clientY-r.top)/r.height,0,1)};
-        invalidateComposite();drawOv();});
-      ov.addEventListener("pointerup",()=>drag=-1);
+        invalidateComposite();recordHistory("corners:"+item.historyId);drawOv();});
+      const endDrag=()=>{drag=-1;history.endCoalescing();};
+      ov.addEventListener("pointerup",endDrag);ov.addEventListener("pointercancel",endDrag);
       const sliders=div.querySelectorAll("input[type=range]");
       sliders[0].value=item.dx;sliders[0].previousElementSibling.textContent=item.dx+"px";
       sliders[1].value=item.dy;sliders[1].previousElementSibling.textContent=item.dy+"px";
-      sliders[0].oninput=e=>{item.dx=+e.target.value;e.target.previousElementSibling.textContent=item.dx+"px";invalidateComposite();};
-      sliders[1].oninput=e=>{item.dy=+e.target.value;e.target.previousElementSibling.textContent=item.dy+"px";invalidateComposite();};
+      [["dx",sliders[0]],["dy",sliders[1]]].forEach(([axis,input])=>{
+        input.oninput=e=>{
+          item[axis]=+e.target.value;e.target.previousElementSibling.textContent=item[axis]+"px";
+          invalidateComposite();recordHistory("offset:"+item.historyId+":"+axis);};
+        ["pointerup","pointercancel","change","keyup","blur"].forEach(event=>
+          input.addEventListener(event,()=>history.endCoalescing()));});
       div.querySelector(".result").textContent=item.resultText;
-      div.querySelector(".remove").onclick=()=>{invalidateComposite();comp.items.splice(idx,1);renderCompItems();};
+      div.querySelector(".remove").onclick=()=>{
+        invalidateComposite();comp.items.splice(idx,1);renderCompItems();
+        history.reset(captureHistoryState());updateHistoryButtons();};
       wrap.append(div);});
     $("compControls").hidden=comp.items.length<2;
     $("runComposite").hidden=comp.items.length<2;}
@@ -158,16 +199,24 @@ export function createCompositeEditor({setSingleSource,setSingleStatus,switchTab
     setSingleStatus("合成結果を仕上げへ渡しました。背景は基準写真（1枚目）のもので、背景部分はテカリ抑制の対象外です。");}
   function makeSamples(){
     invalidateComposite();
-    comp.items=createSamplePhotos();
+    comp.items=createSamplePhotos().map(item=>({...item,historyId:++nextHistoryId}));
     renderCompItems();
+    history.reset(captureHistoryState());updateHistoryButtons();
     $("compStatus").textContent="サンプル3枚を用意しました。四隅は少しずらしてあります。「追い込んで合成する」を押してください。";}
 
   $("compInput").onchange=e=>handleCompFiles(e.target.files);
+  $("compUndo").onclick=undo;$("compRedo").onclick=redo;
   $("sampleBtn").onclick=makeSamples;
   $("runComposite").onclick=runComposite;
   $("sendToFinish").onclick=sendCompositeToFinish;
   $("compViewMode").onchange=showCompPreview;
   $("compMethod").onchange=()=>{
+    recordHistory();
     if(comp.warped.length){comp.result=compositeCanvases(comp.warped,$("compMethod").value);showCompPreview();}};
 
-  return{handleCompFiles};}
+  updateHistoryButtons();
+  return{
+    handleCompFiles,undo,redo,
+    canUndo(){return history.canUndo;},
+    canRedo(){return history.canRedo;}
+  };}
