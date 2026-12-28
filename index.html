@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>油絵写真仕上げ | photo-homography</title>
+<meta name="description" content="油絵写真の正対補正・色調整・SNS書き出し・複数枚合成によるテカリ抑制。ブラウザ内処理のみ、AI不使用。">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@mdi/font@7.4.47/css/materialdesignicons.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="appbar">
+  <span class="mdi mdi-image-edit-outline" aria-hidden="true"></span>
+  <div><h1>油絵写真仕上げ</h1><p>正対補正・色調整・テカリ抑制合成</p></div>
+  <span class="chip"><span class="mdi mdi-shield-check-outline"></span> ブラウザ内処理のみ・AI不使用</span>
+</header>
+<main>
+  <nav class="tabs" role="tablist">
+    <button id="tabSingle" class="tab active" role="tab"><span class="mdi mdi-image-outline"></span> 1枚仕上げ</button>
+    <button id="tabComposite" class="tab" role="tab"><span class="mdi mdi-layers-outline"></span> 複数枚合成（テカリ抑制）</button>
+  </nav>
+
+  <section id="singleView">
+    <div class="card">
+      <h2>1. 写真を読み込む</h2>
+      <div id="dropZone" class="drop" tabindex="0">
+        <span class="mdi mdi-cloud-upload-outline big"></span>
+        <p>ここにドラッグ＆ドロップ、貼り付け（Ctrl/⌘+V）、または</p>
+        <label class="btn filled"><span class="mdi mdi-folder-open-outline"></span> ファイルを選ぶ
+          <input id="fileInput" type="file" accept="image/*,.heic,.heif" hidden>
+        </label>
+        <p class="note">JPEG / PNG / WebP / HEIC・HEIF。画像は外部送信されません。</p>
+      </div>
+      <div id="heicPanel" class="heic" hidden></div>
+      <p id="singleStatus" class="status" role="status"></p>
+    </div>
+
+    <div class="card" id="cornerCard" hidden>
+      <h2>2. 絵の四隅を合わせる</h2>
+      <div class="stage" id="stage">
+        <canvas id="sourceCanvas"></canvas>
+        <canvas id="overlayCanvas"></canvas>
+        <canvas id="magnifier" width="140" height="140" hidden></canvas>
+      </div>
+      <div class="row">
+        <button id="autoDetect" class="btn tonal"><span class="mdi mdi-auto-fix"></span> 四隅を自動検出（目安）</button>
+        <button id="resetCorners" class="btn text">四隅をリセット</button>
+      </div>
+      <p class="note">丸いハンドルをドラッグ。ドラッグ中は拡大鏡が出ます。自動検出はエッジ検出による古典的画像処理で、学習済みAIモデルではありません。</p>
+    </div>
+
+    <div class="card" id="finishCard" hidden>
+      <h2>3. 比率・余白・色を整える</h2>
+      <div class="grid">
+        <label>仕上がりの比率
+          <select id="aspectSel">
+            <option value="painting">絵の比率のまま</option>
+            <option value="1">正方形 1:1</option>
+            <option value="0.8">縦 4:5</option>
+            <option value="1.91">横 1.91:1</option>
+            <option value="1.5">横 3:2</option>
+            <option value="0.6667">縦 2:3</option>
+          </select>
+        </label>
+        <label>余白の幅 <span id="marginVal">4%</span>
+          <input id="marginRange" type="range" min="0" max="25" step="0.5" value="4">
+        </label>
+        <fieldset><legend>余白の扱い</legend>
+          <label class="radio"><input type="radio" name="bgMode" value="fill" checked> 色で塗りつぶす</label>
+          <label class="radio"><input type="radio" name="bgMode" value="keep"> 背景を残す（壁・床も正対補正）</label>
+        </fieldset>
+        <label>塗りつぶしの色
+          <select id="fillColor"><option value="#ffffff">白</option><option value="#111111">黒</option><option value="#f5efe3">生成り</option></select>
+        </label>
+      </div>
+      <div class="sliders" id="adjustSliders"></div>
+      <div class="row">
+        <button id="autoAdjust" class="btn tonal"><span class="mdi mdi-tune-variant"></span> 自動補正</button>
+        <button id="resetAdjust" class="btn text">色調整をリセット</button>
+        <label class="radio"><input type="checkbox" id="compareToggle"> ビフォーと比較（長押しでも可）</label>
+      </div>
+      <canvas id="previewCanvas" class="preview"></canvas>
+    </div>
+
+    <div class="card" id="exportCard" hidden>
+      <h2>4. 書き出す</h2>
+      <div class="chips" id="presetChips">
+        <button data-preset="x" class="chipbtn">X用（長辺1600px・絵の比率）</button>
+        <button data-preset="ig45" class="chipbtn">Instagram縦4:5（1080×1350）</button>
+        <button data-preset="ig11" class="chipbtn">Instagram正方形1:1（1080×1080）</button>
+        <button data-preset="ig191" class="chipbtn">Instagram横1.91:1（1080×565）</button>
+        <button data-preset="custom" class="chipbtn active">カスタム</button>
+      </div>
+      <div class="grid">
+        <label>サイズ
+          <select id="sizeSel"><option value="1080">長辺1080px</option><option value="1600">長辺1600px</option><option value="2160">長辺2160px</option><option value="0">高解像度（元画像相当）</option></select>
+        </label>
+        <label>形式
+          <select id="formatSel"><option value="jpeg">JPEG</option><option value="png">PNG</option></select>
+        </label>
+      </div>
+      <p class="note" id="exportInfo"></p>
+      <p class="note"><span class="mdi mdi-map-marker-off-outline"></span> EXIF等のメタデータは含みません（canvasから新規生成し、生成後もメタデータ部分を除去します）。撮影場所・日時・機種は引き継がれません。</p>
+      <button id="downloadBtn" class="btn filled"><span class="mdi mdi-download-outline"></span> ダウンロード</button>
+    </div>
+  </section>
+
+  <section id="compositeView" hidden>
+    <div class="card">
+      <h2>複数枚合成（テカリ抑制）</h2>
+      <p class="note">角度を少しずつ変えて撮った同じ絵を最大8枚読み込み、各写真の四隅4点を手で合わせてください。その初期合わせを起点に、特徴点（Harrisコーナー＋パッチ照合＋RANSAC）で残りのずれを自動で追い込み、中央値などで合成してテカリを抑えます。学習済みAIモデルは使いません。</p>
+      <div id="compDrop" class="drop" tabindex="0">
+        <span class="mdi mdi-layers-plus big"></span>
+        <p>複数枚をドラッグ＆ドロップ／貼り付け、または</p>
+        <label class="btn filled"><span class="mdi mdi-folder-open-outline"></span> ファイルを選ぶ（最大8枚）
+          <input id="compInput" type="file" accept="image/*,.heic,.heif" multiple hidden>
+        </label>
+        <div class="row center"><button id="sampleBtn" class="btn tonal"><span class="mdi mdi-image-multiple-outline"></span> サンプル3枚で試す</button></div>
+      </div>
+      <p id="compStatus" class="status" role="status"></p>
+      <div id="compItems"></div>
+      <div class="grid" id="compControls" hidden>
+        <label>合成方法
+          <select id="compMethod"><option value="median">中央値（推奨）</option><option value="dark">暗い側寄り</option><option value="mean">平均</option></select>
+        </label>
+        <label>プレビュー表示
+          <select id="compViewMode"><option value="result">合成結果</option><option value="overlay">重ね表示</option><option value="diff">差分表示</option></select>
+        </label>
+      </div>
+      <div class="row">
+        <button id="runComposite" class="btn filled" hidden><span class="mdi mdi-auto-fix"></span> 追い込んで合成する</button>
+        <button id="sendToFinish" class="btn tonal" hidden><span class="mdi mdi-arrow-right-circle-outline"></span> 合成結果を仕上げへ</button>
+      </div>
+      <canvas id="compPreview" class="preview" hidden></canvas>
+      <p class="note">仕上げへ渡すとき、背景は基準写真（1枚目）のものを使います。背景部分はテカリ抑制の対象外です。</p>
+    </div>
+  </section>
+  <footer><p>撮り方のコツ：照明を消して窓の自然光で、絵とスマホを平行に。テカリは角度で位置が動くので、合成用は少しずつずらして3〜5枚。</p></footer>
+</main>
+<div id="dragOverlay" hidden><span class="mdi mdi-cloud-upload-outline"></span> ここにドロップ</div>
+<script src="app.js"></script>
+</body>
+</html>
