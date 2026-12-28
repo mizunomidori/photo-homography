@@ -1,4 +1,4 @@
-import {applyH,estimateHomographyDLT,homography,invertH,lerp,median} from "./math.js";
+import {applyH,estimateHomographyDLT,homography,invertH,lerp,median,scaleHomographyToOutput} from "./math.js";
 
 function toGray(canvas,W){
   const H=Math.max(1,Math.round(W*canvas.height/canvas.width));
@@ -77,9 +77,7 @@ export function refineAlignment(refCanvas,imgCanvas){
   return{H,points:best.inliers.length,before,after,scale:W};}
 
 export function warpByHomography(srcCanvas,H,outW,outH){
-  const grayHeight=Math.max(1,Math.round(720*outH/outW));
-  const sx=outW/720,sy=outH/grayHeight;
-  const Hs=[H[0],H[1]*sx/sy,H[2]*sx,H[3]*sy/sx,H[4],H[5]*sy,H[6]/sx,H[7]/sy,H[8]];
+  const Hs=scaleHomographyToOutput(H,outW,outH);
   const inv=invertH(Hs);if(!inv)return srcCanvas;
   const out=document.createElement("canvas");out.width=outW;out.height=outH;
   const sd=srcCanvas.getContext("2d",{willReadFrequently:true}).getImageData(0,0,srcCanvas.width,srcCanvas.height).data;

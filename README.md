@@ -87,3 +87,4 @@ GitHub Pages でもそのまま動きます（相対パスのみ使用）。
 - `src/single-editor.js` … 1枚仕上げ画面と操作
 - `src/composite-editor.js` … 複数枚合成画面と操作
 - `src/samples.js` … 合成デモ画像の生成
+- `tests/` … Node.js 組み込み `node:test` の回帰テスト。`npm test` で実行します。

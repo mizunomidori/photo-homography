@@ -22,6 +22,11 @@ export function invertH(h){const[a,b,c,d,e,f,g,i,j]=h;
   const det=a*A+b*D+c*G;if(!det)return null;
   return[A/det,B/det,C/det,D/det,E/det,F/det,G/det,H/det,I/det];}
 
+export function scaleHomographyToOutput(h,outW,outH){
+  const grayHeight=Math.max(1,Math.round(720*outH/outW));
+  const sx=outW/720,sy=outH/grayHeight;
+  return[h[0],h[1]*sx/sy,h[2]*sx,h[3]*sy/sx,h[4],h[5]*sy,h[6]/sx,h[7]/sy,h[8]];}
+
 export function quadAspect(quad,sw,sh){const p=quad.map(q=>({x:q.x*sw,y:q.y*sh}));
   const d=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y);
   const w=(d(p[0],p[1])+d(p[3],p[2]))/2,h=(d(p[0],p[3])+d(p[1],p[2]))/2;

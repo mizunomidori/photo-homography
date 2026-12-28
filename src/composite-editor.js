@@ -1,25 +1,21 @@
 import {clamp,defaultCorners,quadAspect} from "./math.js";
-import {autoDetectCorners,MAX_COMPOSITE_EDGE,MAX_COMPOSITE_PIXELS,MAX_IMAGE_PIXELS,resizeCanvas,warpQuad,loadImageFile} from "./image-processing.js";
+import {autoDetectCorners,MAX_COMPOSITE_EDGE,MAX_IMAGE_PIXELS,resizeCanvas,warpQuad,loadImageFile} from "./image-processing.js";
 import {refineAlignment,warpByHomography} from "./alignment.js";
 import {createSamplePhotos} from "./samples.js";
+import {canAddCompositeImage,createCompositeState,invalidateCompositeState} from "./composite-state.js";
 
 const $=id=>document.getElementById(id);
 
 export function createCompositeEditor({setSingleSource,setSingleStatus,switchTab}){
-  const comp={items:[],result:null,warped:[],version:0};
+  const comp=createCompositeState();
   let compLoadQueue=Promise.resolve();
 
   function invalidateComposite(){
-    const hadResult=Boolean(comp.result||comp.warped.length);
-    comp.version++;
-    comp.result=null;comp.warped=[];
-    if(!hadResult)return;
+    if(!invalidateCompositeState(comp))return;
     $("sendToFinish").hidden=true;$("compPreview").hidden=true;
     $("compStatus").textContent="合成条件が変更されました。再合成してください。";}
   function addCompItem(canvas,name){
-    if(comp.items.length>=8)return;
-    const pixels=comp.items.reduce((sum,item)=>sum+item.canvas.width*item.canvas.height,0)+canvas.width*canvas.height;
-    if(pixels>MAX_COMPOSITE_PIXELS)return false;
+    if(!canAddCompositeImage(comp.items,canvas))return false;
     invalidateComposite();
     const item={canvas,name,corners:autoDetectCorners(canvas)||defaultCorners(),dx:0,dy:0,resultText:""};
     comp.items.push(item);renderCompItems();return true;}

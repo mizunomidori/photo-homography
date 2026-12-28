@@ -1,16 +1,18 @@
 import {clamp,defaultCorners,quadAspect} from "./math.js";
 import {
   ADJUST_DEFS,applyAdjust,autoAdjustValues,autoDetectCorners,createAdjustments,
-  loadImageFile,resizeCanvas,stripJpegMetadata,stripPngMetadata,warpQuad,
+  canvasToBlob,loadImageFile,resizeCanvas,stripJpegMetadata,stripPngMetadata,warpQuad,
   MAX_COMPOSITE_EDGE
 } from "./image-processing.js";
+import {createRequestToken} from "./request-token.js";
 
 const $=id=>document.getElementById(id);
 
 export function createSingleEditor(){
   const state={source:null,corners:defaultCorners(),preset:"custom",fileBase:"painting",compare:false};
   const adjust=createAdjustments(),sliderEls={};
-  let singleLoadRequest=0,previewTimer=null;
+  const singleLoadRequest=createRequestToken();
+  let previewTimer=null;
 
   function paintingAspect(){return state.source?quadAspect(state.corners,state.source.width,state.source.height):1;}
   function targetAspect(){
@@ -83,11 +85,11 @@ export function createSingleEditor(){
     $("cornerCard").hidden=false;$("finishCard").hidden=false;$("exportCard").hidden=false;
     drawOverlay();schedulePreview();}
   async function handleSingleFile(file){
-    const request=++singleLoadRequest;
+    const request=singleLoadRequest.next();
     $("singleStatus").textContent="読み込み中…";
     try{
       const{canvas,heicImages}=await loadImageFile(file);
-      if(request!==singleLoadRequest)return;
+      if(!singleLoadRequest.isCurrent(request))return;
       state.fileBase=file.name.replace(/\.[^.]+$/,"")||"painting";
       if(heicImages&&heicImages.length>1)showHeicPanel(heicImages);
       else $("heicPanel").hidden=true;
@@ -96,7 +98,7 @@ export function createSingleEditor(){
       setSource(canvas);
       $("singleStatus").textContent=file.name+"（"+canvas.width+"×"+canvas.height+"）を読み込みました。"+
         (detected?"四隅を自動検出しました（目安）。":"四隅は手で合わせてください。");
-    }catch(e){if(request===singleLoadRequest)$("singleStatus").textContent="読み込めませんでした："+e.message;}}
+    }catch(e){if(singleLoadRequest.isCurrent(request))$("singleStatus").textContent="読み込めませんでした："+e.message;}}
   function showHeicPanel(images){
     const panel=$("heicPanel");panel.hidden=false;
     const primary=images.filter(i=>i.primary).length,aux=images.length-primary;
@@ -160,8 +162,7 @@ export function createSingleEditor(){
     try{
       const format=$("formatSel").value;
       const out=renderOutput(exportLongEdge());if(!out)throw new Error("先に画像を読み込んでください。");
-      const blob=await new Promise(resolve=>out.toBlob(resolve,"image/"+format,0.92));
-      if(!blob)throw new Error("画像をエンコードできませんでした。サイズを小さくして再試行してください。");
+      const blob=await canvasToBlob(out,"image/"+format,0.92);
       let bytes=new Uint8Array(await blob.arrayBuffer());
       bytes=format==="jpeg"?stripJpegMetadata(bytes):stripPngMetadata(bytes);
       const suffix=state.preset==="custom"?"_finished":"_"+state.preset;

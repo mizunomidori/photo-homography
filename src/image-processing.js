@@ -1,8 +1,19 @@
 import {applyH,clamp,homography,invertH,lerp} from "./math.js";
+import {withTimeout} from "./async-utils.js";
 
 export const MAX_IMAGE_PIXELS=40_000_000;
 export const MAX_COMPOSITE_PIXELS=80_000_000;
 export const MAX_COMPOSITE_EDGE=1600;
+
+export function assertImageDimensions(width,height,maxPixels=MAX_IMAGE_PIXELS,label="画像"){
+  if(width*height>maxPixels)throw new Error(label+"が大きすぎます（最大4000万画素）。");}
+
+export function canvasToBlob(canvas,type,quality){
+  return new Promise((resolve,reject)=>{
+    try{canvas.toBlob(blob=>{
+      if(blob)resolve(blob);
+      else reject(new Error("画像をエンコードできませんでした。サイズを小さくして再試行してください."));
+    },type,quality);}catch(e){reject(e);}});}
 
 export function warpQuad(srcCanvas,quad,dstRect,out,fill){
   const sw=srcCanvas.width,sh=srcCanvas.height;
@@ -27,7 +38,8 @@ export function warpQuad(srcCanvas,quad,dstRect,out,fill){
   octx.putImageData(img,0,0);return true;}
 
 export function canvasFromBitmap(bmp){
-  if(bmp.width*bmp.height>MAX_IMAGE_PIXELS){bmp.close?.();throw new Error("画像が大きすぎます（最大4000万画素）。");}
+  try{assertImageDimensions(bmp.width,bmp.height);}
+  catch(e){bmp.close?.();throw e;}
   try{const c=document.createElement("canvas");
     c.width=bmp.width;c.height=bmp.height;c.getContext("2d").drawImage(bmp,0,0);return c;}
   finally{bmp.close?.();}}
@@ -67,15 +79,18 @@ async function decodeHeicAll(file){
   const out=[];
   for(const im of images){
     const w=im.get_width(),h=im.get_height();
-    if(w*h>MAX_IMAGE_PIXELS)throw new Error("HEIC画像が大きすぎます（最大4000万画素）。");
+    assertImageDimensions(w,h,MAX_IMAGE_PIXELS,"HEIC画像");
     let primary=false;
     try{primary=!!(im.handle!==undefined&&lib.heif_image_handle_is_primary_image&&lib.heif_image_handle_is_primary_image(im.handle));}catch(e){}
     if(!primary){try{primary=!!im.is_primary();}catch(e){}}
-    const canvas=await new Promise(res=>{
+    const display=new Promise((resolve,reject)=>{
       im.display({data:new Uint8ClampedArray(w*h*4),width:w,height:h},d=>{
-        if(!d){res(null);return;}
-        const c=document.createElement("canvas");c.width=w;c.height=h;
-        c.getContext("2d").putImageData(new ImageData(d.data,w,h),0,0);res(c);});});
+        try{
+          if(!d){resolve(null);return;}
+          const c=document.createElement("canvas");c.width=w;c.height=h;
+          c.getContext("2d").putImageData(new ImageData(d.data,w,h),0,0);resolve(c);
+        }catch(e){reject(e);}});});
+    const canvas=await withTimeout(display,30_000,"HEIC復号がタイムアウトしました。");
     if(canvas)out.push({canvas,width:w,height:h,primary});}
   if(out.length&&!out.some(o=>o.primary))out[0].primary=true;
   return out;}
