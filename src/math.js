@@ -34,6 +34,33 @@ export function quadAspect(quad,sw,sh){const p=quad.map(q=>({x:q.x*sw,y:q.y*sh})
 
 export function defaultCorners(){return[{x:.08,y:.08},{x:.92,y:.08},{x:.92,y:.92},{x:.08,y:.92}];}
 
+// 四隅が描画に耐える四角形か（正規化座標前提）。極端に細い・小さい・自己交差する
+// 四角形は、比率が発散して出力サイズが0や巨大になるため弾く。
+export const MIN_QUAD_EDGE=0.005;
+export const MIN_QUAD_AREA=0.0005;
+function segmentsIntersect(a,b,c,d){
+  const cross=(p,q,r)=>(q.x-p.x)*(r.y-p.y)-(q.y-p.y)*(r.x-p.x);
+  const d1=cross(c,d,a),d2=cross(c,d,b),d3=cross(a,b,c),d4=cross(a,b,d);
+  return((d1>0&&d2<0)||(d1<0&&d2>0))&&((d3>0&&d4<0)||(d3<0&&d4>0));}
+export function isValidQuad(points){
+  if(!Array.isArray(points)||points.length!==4)return false;
+  for(const p of points)if(!p||!Number.isFinite(p.x)||!Number.isFinite(p.y))return false;
+  let area=0;
+  for(let i=0;i<4;i++){
+    const a=points[i],b=points[(i+1)%4];
+    if(Math.hypot(a.x-b.x,a.y-b.y)<MIN_QUAD_EDGE)return false;
+    area+=a.x*b.y-b.x*a.y;}
+  if(Math.abs(area/2)<MIN_QUAD_AREA)return false;
+  if(segmentsIntersect(points[0],points[1],points[2],points[3]))return false;
+  if(segmentsIntersect(points[1],points[2],points[3],points[0]))return false;
+  return true;}
+
+// 出力比率の上限・下限。絵画の比率として現実的な範囲を大きく超えたら丸める。
+export const MIN_OUTPUT_ASPECT=1/20;
+export const MAX_OUTPUT_ASPECT=20;
+export function clampAspect(aspect){
+  return Number.isFinite(aspect)&&aspect>0?clamp(aspect,MIN_OUTPUT_ASPECT,MAX_OUTPUT_ASPECT):1;}
+
 export function estimateHomographyDLT(pairs){
   const n=8,AtA=Array.from({length:n},()=>new Array(n).fill(0)),Atb=new Array(n).fill(0);
   pairs.forEach(({from,to})=>{

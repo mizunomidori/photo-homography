@@ -1,4 +1,4 @@
-import {clamp,defaultCorners,quadAspect} from "./math.js";
+import {clamp,clampAspect,defaultCorners,quadAspect} from "./math.js";
 import {
   ADJUST_DEFS,applyAdjust,autoAdjustValues,autoDetectCorners,createAdjustments,
   canvasToBlob,loadImageFile,resizeCanvas,sampleWhiteBalance,stripJpegMetadata,stripPngMetadata,warpQuad,
@@ -6,7 +6,8 @@ import {
 } from "./image-processing.js";
 import {createHistory} from "./history.js";
 import {
-  createPreset,loadPresetCollection,parsePresetJson,serializePreset,storePresetCollection,upsertPreset
+  createPreset,loadPresetCollection,MAX_PRESET_COUNT,MAX_PRESET_IMPORT_BYTES,parsePresetJson,
+  serializePreset,storePresetCollection,upsertPreset
 } from "./presets.js";
 import {createRequestToken} from "./request-token.js";
 
@@ -108,8 +109,12 @@ export function createSingleEditor(){
     finally{if(url)setTimeout(()=>URL.revokeObjectURL(url),4000);}}
   async function importPresetFile(file){
     try{
+      if(file.size>MAX_PRESET_IMPORT_BYTES)
+        throw new Error("ファイルが大きすぎます（上限1MB）。全体を読み込んでいません。");
       const imported=parsePresetJson(await file.text());
       const next=imported.reduce(upsertPreset,savedPresets);
+      if(next.length>MAX_PRESET_COUNT)
+        throw new Error("読み込むとプリセットが上限"+MAX_PRESET_COUNT+"件を超えます。全体を読み込んでいません。");
       if(persistPresets(next,imported[0].name,imported.length+"件のプリセットを読み込みました。"))
         $("presetName").value=imported[0].name;
     }catch(error){$("presetStatus").textContent="JSONを読み込めませんでした："+error.message;}}
@@ -121,16 +126,17 @@ export function createSingleEditor(){
     if(state.preset==="ig191")return 1080/565;
     if(state.preset==="x")return paintingAspect();
     const v=$("aspectSel").value;
-    return v==="painting"?paintingAspect():parseFloat(v);}
+    return clampAspect(v==="painting"?paintingAspect():parseFloat(v));}
   function renderOutput(longEdge,source=state.source){
     if(!source)return null;
-    const aspect=targetAspect();
+    const aspect=clampAspect(targetAspect());
     let W,H;
     if(state.preset==="ig45"){W=1080;H=1350;}
     else if(state.preset==="ig11"){W=1080;H=1080;}
     else if(state.preset==="ig191"){W=1080;H=565;}
-    else{const le=longEdge||1080;
-      if(aspect>=1){W=le;H=Math.round(le/aspect);}else{H=le;W=Math.round(le*aspect);}}
+    else{const le=Math.max(1,longEdge||1080);
+      if(aspect>=1){W=le;H=Math.max(1,Math.round(le/aspect));}
+      else{H=le;W=Math.max(1,Math.round(le*aspect));}}
     const out=document.createElement("canvas");out.width=W;out.height=H;
     const fill=$("fillColor").value;
     const m=parseFloat($("marginRange").value)/100;
@@ -159,13 +165,18 @@ export function createSingleEditor(){
     return Math.max(state.source.width,state.source.height);}
   function updatePreview(){
     if(!state.source)return;
-    const source=resizeCanvas(state.source,MAX_COMPOSITE_EDGE);
-    const out=state.compare?source:renderOutput(900,source);
-    const pv=$("previewCanvas");pv.width=out.width;pv.height=out.height;
-    pv.getContext("2d").drawImage(out,0,0);
-    const le=exportLongEdge();
-    $("exportInfo").textContent="書き出しサイズ目安：長辺 "+le+"px / "+$("formatSel").value.toUpperCase()+
-      (state.preset!=="custom"?" / プリセット "+state.preset:"");}
+    try{
+      const source=resizeCanvas(state.source,MAX_COMPOSITE_EDGE);
+      const out=state.compare?source:renderOutput(900,source);
+      if(!out||!out.width||!out.height)throw new Error("プレビューを描画できませんでした。四隅を確認してください。");
+      const pv=$("previewCanvas");pv.width=out.width;pv.height=out.height;
+      pv.getContext("2d").drawImage(out,0,0);
+      const le=exportLongEdge();
+      $("exportInfo").textContent="書き出しサイズ目安：長辺 "+le+"px / "+$("formatSel").value.toUpperCase()+
+        (state.preset!=="custom"?" / プリセット "+state.preset:"");
+    }catch(error){
+      $("exportInfo").textContent="プレビューを表示できませんでした："+(error.message||"予期しないエラー")+
+        " 四隅をリセットするかUndoで戻してください。";}}
   function drawOverlay(){
     const ov=$("overlayCanvas"),src=state.source;if(!src)return;
     const display=resizeCanvas(src,MAX_COMPOSITE_EDGE);
@@ -192,7 +203,7 @@ export function createSingleEditor(){
     const request=singleLoadRequest.next();
     $("singleStatus").textContent="読み込み中…";
     try{
-      const{canvas,heicImages}=await loadImageFile(file);
+      const{canvas,heicImages,warning}=await loadImageFile(file);
       if(!singleLoadRequest.isCurrent(request))return;
       state.fileBase=file.name.replace(/\.[^.]+$/,"")||"painting";
       if(heicImages&&heicImages.length>1)showHeicPanel(heicImages);
@@ -201,7 +212,8 @@ export function createSingleEditor(){
       state.corners=detected||defaultCorners();
       setSource(canvas);
       $("singleStatus").textContent=file.name+"（"+canvas.width+"×"+canvas.height+"）を読み込みました。"+
-        (detected?"四隅を自動検出しました（目安）。":"四隅は手で合わせてください。");
+        (detected?"四隅を自動検出しました（目安）。":"四隅は手で合わせてください。")+
+        (warning?" "+warning:"");
     }catch(e){if(singleLoadRequest.isCurrent(request))$("singleStatus").textContent="読み込めませんでした："+e.message;}}
   function showHeicPanel(images){
     const panel=$("heicPanel");panel.hidden=false;

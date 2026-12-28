@@ -74,3 +74,30 @@ test("preset collections persist locally and replace duplicate names",()=>{
   assert.equal(updated[0].settings.margin,12);
   assert.equal(values.has(PRESET_STORAGE_KEY),true);
 });
+
+test("preset import rejects oversized files and excessive counts as a whole",()=>{
+  const many=Array.from({length:201},(_,i)=>({name:"p"+i}));
+  assert.throws(()=>parsePresetJson(JSON.stringify(many)),/多すぎます/);
+  assert.throws(()=>parsePresetJson(" ".repeat(1024*1024+1)),/大きすぎます/);
+  assert.equal(parsePresetJson(JSON.stringify(many.slice(0,200))).length,200);
+});
+
+test("stored preset collections enforce the same count limit",()=>{
+  const many=Array.from({length:201},(_,i)=>createPreset("p"+i,settings));
+  assert.throws(()=>storePresetCollection(many,{getItem:()=>null,setItem(){}}),/多すぎます/);
+  const storage={getItem:()=>JSON.stringify(many),setItem(){}};
+  assert.throws(()=>loadPresetCollection(storage),/多すぎます/);
+});
+
+test("extreme or self-intersecting preset corners are dropped, other settings kept",()=>{
+  const thin=normalizePreset({schemaVersion:1,name:"Thin",settings:{
+    margin:10,corners:[{x:0,y:0.5},{x:1,y:0.5},{x:1,y:0.5001},{x:0,y:0.5001}]}});
+  assert.equal(thin.settings.corners,null);
+  assert.equal(thin.settings.margin,10);
+  const bowtie=normalizePreset({schemaVersion:1,name:"Bowtie",settings:{
+    corners:[{x:0.1,y:0.1},{x:0.9,y:0.9},{x:0.9,y:0.1},{x:0.1,y:0.9}]}});
+  assert.equal(bowtie.settings.corners,null);
+  const tiny=normalizePreset({schemaVersion:1,name:"Tiny",settings:{
+    corners:[{x:0.5,y:0.5},{x:0.51,y:0.5},{x:0.51,y:0.51},{x:0.5,y:0.51}]}});
+  assert.equal(tiny.settings.corners,null);
+});

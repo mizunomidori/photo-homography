@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  assertImageDimensions,canvasFromBitmap,canvasToBlob,estimateWhiteBalanceFromPixels,isHeic,sampleWhiteBalance,
+  assertHeicLimits,assertImageDimensions,canvasFromBitmap,MAX_HEIC_IMAGES,canvasToBlob,estimateWhiteBalanceFromPixels,isHeic,sampleWhiteBalance,
   stripJpegMetadata,stripPngMetadata
 } from "../src/image-processing.js";
 import {withTimeout} from "../src/async-utils.js";
@@ -117,4 +117,11 @@ test("PNG text and EXIF metadata chunks are removed",()=>{
     offset+=length+12;
   }
   assert.deepEqual(chunkNames,["IHDR","IDAT","IEND"]);
+});
+
+test("HEIC limits reject excessive image counts and total pixels before decoding",()=>{
+  assert.equal(assertHeicLimits([{width:4032,height:3024},{width:1008,height:756}]),4032*3024+1008*756);
+  assert.throws(()=>assertHeicLimits(Array.from({length:MAX_HEIC_IMAGES+1},()=>({width:100,height:100}))),/多すぎます/);
+  assert.throws(()=>assertHeicLimits([{width:8000,height:5000},{width:8000,height:5000},{width:100,height:100}]),/合計が大きすぎます/);
+  assert.throws(()=>assertHeicLimits([{width:0,height:100}]),/寸法が不正/);
 });

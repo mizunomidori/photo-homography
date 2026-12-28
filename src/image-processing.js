@@ -4,6 +4,25 @@ import {withTimeout} from "./async-utils.js";
 export const MAX_IMAGE_PIXELS=40_000_000;
 export const MAX_COMPOSITE_PIXELS=80_000_000;
 export const MAX_COMPOSITE_EDGE=1600;
+// HEICは主画像＋深度・ゲインマップ・サムネイル等の補助画像を含む。
+// iPhoneの通常撮影は数枚程度なので、枚数16・合計8000万画素
+// （複数枚合成の合計画素上限と同じ）あれば通常利用を壊さない。
+export const MAX_HEIC_IMAGES=16;
+export const MAX_HEIC_TOTAL_PIXELS=MAX_COMPOSITE_PIXELS;
+
+export function assertHeicLimits(dimensions){
+  if(!Array.isArray(dimensions))throw new TypeError("HEIC画像一覧が不正です。");
+  if(dimensions.length>MAX_HEIC_IMAGES)
+    throw new Error("HEIC内の画像が多すぎます（"+dimensions.length+"枚、上限"+MAX_HEIC_IMAGES+"枚）。");
+  let total=0;
+  for(const{width,height}of dimensions){
+    if(!Number.isFinite(width)||!Number.isFinite(height)||width<=0||height<=0)
+      throw new Error("HEIC画像の寸法が不正です。");
+    assertImageDimensions(width,height,MAX_IMAGE_PIXELS,"HEIC画像");
+    total+=width*height;
+    if(total>MAX_HEIC_TOTAL_PIXELS)
+      throw new Error("HEIC内の画像の合計が大きすぎます（上限8000万画素）。");}
+  return total;}
 
 export function assertImageDimensions(width,height,maxPixels=MAX_IMAGE_PIXELS,label="画像"){
   if(width*height>maxPixels)throw new Error(label+"が大きすぎます（最大4000万画素）。");}
@@ -76,10 +95,11 @@ async function decodeHeicAll(file){
   const lib=await loadLibheif();
   const buf=new Uint8Array(await file.arrayBuffer());
   const images=new lib.HeifDecoder().decode(buf);
+  // 復号してCanvasを保持する前に、枚数と合計画素数を確認する
+  assertHeicLimits(images.map(im=>({width:im.get_width(),height:im.get_height()})));
   const out=[];
   for(const im of images){
     const w=im.get_width(),h=im.get_height();
-    assertImageDimensions(w,h,MAX_IMAGE_PIXELS,"HEIC画像");
     let primary=false;
     try{primary=!!(im.handle!==undefined&&lib.heif_image_handle_is_primary_image&&lib.heif_image_handle_is_primary_image(im.handle));}catch(e){}
     if(!primary){try{primary=!!im.is_primary();}catch(e){}}
@@ -101,7 +121,9 @@ export async function loadImageFile(file){
     try{const all=await decodeHeicAll(file);
       if(all.length>1)return{canvas:(all.find(a=>a.primary)||all[0]).canvas,heicImages:all};
       if(all.length===1)return{canvas:all[0].canvas};}
-    catch(e){if(native)return{canvas:native};throw e;}
+    catch(e){
+      if(native)return{canvas:native,warning:"HEIC内の全画像は読み込めなかったため、主画像のみ表示しています（"+e.message+"）"};
+      throw e;}
     if(native)return{canvas:native};
     throw new Error("HEICを読み込めませんでした");}
   const c=await decodeNative(file);
