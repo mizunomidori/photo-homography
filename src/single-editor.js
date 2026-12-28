@@ -1,7 +1,7 @@
 import {clamp,defaultCorners,quadAspect} from "./math.js";
 import {
   ADJUST_DEFS,applyAdjust,autoAdjustValues,autoDetectCorners,createAdjustments,
-  canvasToBlob,loadImageFile,resizeCanvas,stripJpegMetadata,stripPngMetadata,warpQuad,
+  canvasToBlob,loadImageFile,resizeCanvas,sampleWhiteBalance,stripJpegMetadata,stripPngMetadata,warpQuad,
   MAX_COMPOSITE_EDGE
 } from "./image-processing.js";
 import {createRequestToken} from "./request-token.js";
@@ -12,7 +12,7 @@ export function createSingleEditor(){
   const state={source:null,corners:defaultCorners(),preset:"custom",fileBase:"painting",compare:false};
   const adjust=createAdjustments(),sliderEls={};
   const singleLoadRequest=createRequestToken();
-  let previewTimer=null;
+  let previewTimer=null,whiteBalancePicking=false;
 
   function paintingAspect(){return state.source?quadAspect(state.corners,state.source.width,state.source.height):1;}
   function targetAspect(){
@@ -79,6 +79,9 @@ export function createSingleEditor(){
       ctx.lineWidth=3;ctx.strokeStyle="#fff";ctx.stroke();});}
   function setSource(canvas,base){
     state.source=canvas;if(base)state.fileBase=base;
+    whiteBalancePicking=false;
+    $("whiteBalancePicker").setAttribute("aria-pressed","false");
+    $("overlayCanvas").style.cursor="";
     const display=resizeCanvas(canvas,MAX_COMPOSITE_EDGE);
     const sc=$("sourceCanvas");sc.width=display.width;sc.height=display.height;
     sc.getContext("2d").drawImage(display,0,0);
@@ -128,6 +131,23 @@ export function createSingleEditor(){
       return{x:clamp((e.clientX-r.left)/r.width,0,1),y:clamp((e.clientY-r.top)/r.height,0,1)};};
     ov.addEventListener("pointerdown",e=>{
       if(!state.source)return;const p=pos(e);
+      if(whiteBalancePicking){
+        whiteBalancePicking=false;
+        ov.style.cursor="";
+        $("whiteBalancePicker").setAttribute("aria-pressed","false");
+        try{
+          const sample=sampleWhiteBalance(state.source,p.x*state.source.width,p.y*state.source.height);
+          if(!sample.samples){
+            $("whiteBalanceStatus").textContent="補正できませんでした。有効な画素がありません。白飛び/黒つぶれの少ない部分を選んでください。";
+            return;}
+          adjust.temperature=sample.temperature;syncAdjustUI();schedulePreview();
+          const warnings=[];
+          if(sample.clipped)warnings.push("白飛び/黒つぶれの画素 "+sample.clipped+" 個を除外");
+          if(sample.transparent)warnings.push("透明画素 "+sample.transparent+" 個を除外");
+          $("whiteBalanceStatus").textContent="色温度を "+adjust.temperature+" に設定しました（有効 "+sample.samples+" 画素）。"+
+            (warnings.length?" "+warnings.join("、")+"。":"");
+        }catch(error){$("whiteBalanceStatus").textContent="色温度を推定できませんでした："+error.message;}
+        return;}
       let best=1e9;state.corners.forEach((c,i)=>{const d=Math.hypot(c.x-p.x,(c.y-p.y)*state.source.height/state.source.width);
         if(d<best){best=d;dragIdx=i;}});
       if(best>0.18){dragIdx=-1;return;}
@@ -181,6 +201,14 @@ export function createSingleEditor(){
     if(q){state.corners=q;drawOverlay();schedulePreview();$("singleStatus").textContent="四隅を自動検出しました（目安）。ずれている角は手で直してください。";}
     else $("singleStatus").textContent="自動検出できませんでした。四隅を手で合わせてください。";};
   $("resetCorners").onclick=()=>{state.corners=defaultCorners();drawOverlay();schedulePreview();};
+  $("whiteBalancePicker").setAttribute("aria-pressed","false");
+  $("whiteBalancePicker").onclick=()=>{
+    whiteBalancePicking=!whiteBalancePicking;
+    $("whiteBalancePicker").setAttribute("aria-pressed",String(whiteBalancePicking));
+    $("overlayCanvas").style.cursor=whiteBalancePicking?"crosshair":"";
+    $("whiteBalanceStatus").textContent=whiteBalancePicking
+      ?"画像上の白または灰色の無彩色部分をクリックしてください。白飛び/黒つぶれの画素は除外されます。"
+      :"色温度ピッカーを解除しました。";};
   ADJUST_DEFS.forEach(([key,label,min,max])=>{
     const lab=document.createElement("label");lab.innerHTML=label+" <span>0</span>";
     const input=document.createElement("input");

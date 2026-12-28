@@ -184,6 +184,30 @@ export function autoAdjustValues(canvas,adjust){
   let lo=0,acc=0;while(lo<255&&acc<n*0.01)acc+=hist[lo++];
   adjust.black=Math.round(clamp(lo*0.7,0,40));}
 
+export function estimateWhiteBalanceFromPixels(rgba){
+  if(rgba.length%4!==0)throw new RangeError("RGBA画素データの長さが不正です。");
+  let red=0,blue=0,samples=0,clipped=0,transparent=0;
+  for(let i=0;i<rgba.length;i+=4){
+    const r=rgba[i],g=rgba[i+1],b=rgba[i+2];
+    if(rgba[i+3]<128){transparent++;continue;}
+    if(r<=5||g<=5||b<=5||r>=250||g>=250||b>=250){clipped++;continue;}
+    red+=r;blue+=b;samples++;}
+  return{
+    temperature:samples?clamp(Math.round((blue/samples-red/samples)/1.2),-100,100):null,
+    samples,clipped,transparent
+  };}
+
+export function sampleWhiteBalance(canvas,x,y,radius=4){
+  if(!Number.isInteger(radius)||radius<0)throw new RangeError("サンプル半径が不正です。");
+  const width=canvas.width,height=canvas.height;
+  if(!width||!height)throw new Error("画像を読み込んでください。");
+  const cx=clamp(Math.round(x),0,width-1),cy=clamp(Math.round(y),0,height-1);
+  const left=Math.max(0,cx-radius),top=Math.max(0,cy-radius);
+  const right=Math.min(width-1,cx+radius),bottom=Math.min(height-1,cy+radius);
+  const data=canvas.getContext("2d",{willReadFrequently:true})
+    .getImageData(left,top,right-left+1,bottom-top+1).data;
+  return estimateWhiteBalanceFromPixels(data);}
+
 export function resizeCanvas(source,maxEdge){
   const scale=Math.min(1,maxEdge/Math.max(source.width,source.height));
   if(scale===1)return source;

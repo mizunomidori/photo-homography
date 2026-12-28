@@ -78,6 +78,13 @@
       </div>
       <div class="sliders" id="adjustSliders"></div>
       <div class="row">
+        <button id="whiteBalancePicker" class="btn tonal" type="button" aria-pressed="false">
+          <span class="mdi mdi-eyedropper-variant" aria-hidden="true"></span> 白/灰色の基準点を選ぶ
+        </button>
+        <span class="note">画像上の白または灰色の無彩色部分をクリックします。</span>
+      </div>
+      <p id="whiteBalanceStatus" class="status" role="status" aria-live="polite"></p>
+      <div class="row">
         <button id="autoAdjust" class="btn tonal"><span class="mdi mdi-tune-variant"></span> 自動補正</button>
         <button id="resetAdjust" class="btn text">色調整をリセット</button>
         <label class="radio"><input type="checkbox" id="compareToggle"> ビフォーと比較（長押しでも可）</label>

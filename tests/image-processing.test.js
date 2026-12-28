@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  assertImageDimensions,canvasFromBitmap,canvasToBlob,isHeic,
+  assertImageDimensions,canvasFromBitmap,canvasToBlob,estimateWhiteBalanceFromPixels,isHeic,sampleWhiteBalance,
   stripJpegMetadata,stripPngMetadata
 } from "../src/image-processing.js";
 import {withTimeout} from "../src/async-utils.js";
@@ -55,6 +55,36 @@ test("HEIC detection accepts filename and MIME variants",()=>{
   assert.equal(isHeic({name:"photo.HEIC",type:""}),true);
   assert.equal(isHeic({name:"photo",type:"image/heif"}),true);
   assert.equal(isHeic({name:"photo.jpg",type:"image/jpeg"}),false);
+});
+
+test("white balance ignores clipped and transparent samples",()=>{
+  const rgba=Uint8ClampedArray.from([
+    160,150,140,255,160,150,140,255,
+    255,255,255,255,4,50,50,255,120,120,120,0
+  ]);
+  assert.deepEqual(estimateWhiteBalanceFromPixels(rgba),{
+    temperature:-17,samples:2,clipped:2,transparent:1
+  });
+});
+
+test("white balance warns when every sampled pixel is clipped",()=>{
+  assert.deepEqual(estimateWhiteBalanceFromPixels(Uint8ClampedArray.from([
+    255,255,255,255,2,2,2,255
+  ])),{temperature:null,samples:0,clipped:2,transparent:0});
+});
+
+test("white balance samples only the small area around the clicked source point",()=>{
+  let requested;
+  const canvas={
+    width:20,height:30,
+    getContext:()=>({getImageData:(x,y,width,height)=>{
+      requested={x,y,width,height};
+      return{data:Uint8ClampedArray.from(Array(width*height).fill([150,150,150,255]).flat())};
+    }})
+  };
+  const result=sampleWhiteBalance(canvas,10,12);
+  assert.deepEqual(requested,{x:6,y:8,width:9,height:9});
+  assert.deepEqual(result,{temperature:0,samples:81,clipped:0,transparent:0});
 });
 
 test("JPEG metadata segments are removed while image data is retained",()=>{
