@@ -2,10 +2,13 @@
 /* 油絵写真仕上げ (photo-homography)
    ブラウザ内処理のみ。学習済みAIモデル・AI推論API・外部送信は使わない。
    自動四隅検出・特徴点追い込みは古典的画像処理（Sobel / Harris / パッチ照合 / RANSAC）。
-   HEIC読み込みは必要時のみ libheif (WASM) をCDNから読み込む。画像自体は送信しない。 */
+   HEIC読み込みは必要時のみ、ハッシュ検証した libheif (WASM) をCDNから読み込む。画像自体は送信しない。 */
 const $=id=>document.getElementById(id);
 const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
 const lerp=(a,b,t)=>a+(b-a)*t;
+const MAX_IMAGE_PIXELS=40_000_000;
+const MAX_COMPOSITE_PIXELS=80_000_000;
+const MAX_COMPOSITE_EDGE=1600;
 
 /* ---------- 線形代数・射影変換 ---------- */
 function solveLinear(A,b){const n=b.length,M=A.map((r,i)=>[...r,b[i]]);
@@ -55,19 +58,35 @@ function quadAspect(quad,sw,sh){const p=quad.map(q=>({x:q.x*sw,y:q.y*sh}));
 function defaultCorners(){return[{x:.08,y:.08},{x:.92,y:.08},{x:.92,y:.92},{x:.08,y:.92}];}
 
 /* ---------- 画像読み込み ---------- */
-function canvasFromBitmap(bmp){const c=document.createElement("canvas");
-  c.width=bmp.width;c.height=bmp.height;c.getContext("2d").drawImage(bmp,0,0);return c;}
+function canvasFromBitmap(bmp){
+  if(bmp.width*bmp.height>MAX_IMAGE_PIXELS){bmp.close?.();throw new Error("画像が大きすぎます（最大4000万画素）。");}
+  try{const c=document.createElement("canvas");
+    c.width=bmp.width;c.height=bmp.height;c.getContext("2d").drawImage(bmp,0,0);return c;}
+  finally{bmp.close?.();}}
 async function decodeNative(file){
-  try{const bmp=await createImageBitmap(file,{imageOrientation:"from-image"});return canvasFromBitmap(bmp);}
-  catch(e){try{const bmp=await createImageBitmap(file);return canvasFromBitmap(bmp);}catch(e2){return null;}}}
+  let bmp;
+  try{bmp=await createImageBitmap(file,{imageOrientation:"from-image"});}
+  catch(e){try{bmp=await createImageBitmap(file);}catch(e2){return null;}}
+  return canvasFromBitmap(bmp);}
 function isHeic(file){return /\.hei[cf]$/i.test(file.name)||/image\/hei[cf]/.test(file.type||"");}
 let libheifPromise=null;
 async function loadLibheif(){
   if(!libheifPromise)libheifPromise=(async()=>{
-    const mod=await import("https://cdn.jsdelivr.net/npm/libheif-js@1.19.8/libheif-wasm/libheif-bundle.mjs");
-    let lib=mod.default||mod;
-    if(typeof lib==="function"&&!lib.HeifDecoder)lib=await lib();
-    return lib;})();
+    const url="https://cdn.jsdelivr.net/npm/libheif-js@1.19.8/libheif-wasm/libheif-bundle.mjs";
+    const response=await fetch(url,{credentials:"omit"});
+    if(!response.ok)throw new Error("HEIC復号ライブラリを取得できませんでした（HTTP "+response.status+"）。");
+    const source=await response.arrayBuffer();
+    const digest=await crypto.subtle.digest("SHA-256",source);
+    const hash=btoa(String.fromCharCode(...new Uint8Array(digest)));
+    if(hash!=="g2Piet1sWHsg8YP7dGpYP5fyjoZB8SlVoaVQw4pPmWk=")
+      throw new Error("HEIC復号ライブラリの整合性を確認できませんでした。");
+    const moduleUrl=URL.createObjectURL(new Blob([source],{type:"text/javascript"}));
+    try{
+      const mod=await import(moduleUrl);
+      let lib=mod.default||mod;
+      if(typeof lib==="function"&&!lib.HeifDecoder)lib=await lib();
+      return lib;
+    }finally{URL.revokeObjectURL(moduleUrl);}})().catch(e=>{libheifPromise=null;throw e;});
   return libheifPromise;}
 /* HEIC内の全画像を返す: [{canvas,width,height,primary}]。主画像判定は失敗しうるので防御的に。 */
 async function decodeHeicAll(file){
@@ -77,6 +96,7 @@ async function decodeHeicAll(file){
   const out=[];
   for(const im of images){
     const w=im.get_width(),h=im.get_height();
+    if(w*h>MAX_IMAGE_PIXELS)throw new Error("HEIC画像が大きすぎます（最大4000万画素）。");
     let primary=false;
     try{primary=!!(im.handle!==undefined&&lib.heif_image_handle_is_primary_image&&lib.heif_image_handle_is_primary_image(im.handle));}catch(e){}
     if(!primary){try{primary=!!im.is_primary();}catch(e){}}
@@ -182,6 +202,7 @@ function autoAdjustValues(canvas){
 
 /* ---------- 1枚仕上げ ---------- */
 const state={source:null,corners:defaultCorners(),preset:"custom",fileBase:"painting",compare:false};
+let singleLoadRequest=0;
 function paintingAspect(){return state.source?quadAspect(state.corners,state.source.width,state.source.height):1;}
 function targetAspect(){
   if(state.preset==="ig45")return 0.8;
@@ -190,8 +211,8 @@ function targetAspect(){
   if(state.preset==="x")return paintingAspect();
   const v=$("aspectSel").value;
   return v==="painting"?paintingAspect():parseFloat(v);}
-function renderOutput(longEdge){
-  const src=state.source;if(!src)return null;
+function renderOutput(longEdge,source=state.source){
+  const src=source;if(!src)return null;
   const aspect=targetAspect();
   let W,H;
   if(state.preset==="ig45"){W=1080;H=1350;}
@@ -225,7 +246,8 @@ let previewTimer=null;
 function schedulePreview(){clearTimeout(previewTimer);previewTimer=setTimeout(updatePreview,60);}
 function updatePreview(){
   if(!state.source)return;
-  const out=state.compare?state.source:renderOutput(900);
+  const source=resizeCanvas(state.source,MAX_COMPOSITE_EDGE);
+  const out=state.compare?source:renderOutput(900,source);
   const pv=$("previewCanvas");pv.width=out.width;pv.height=out.height;
   pv.getContext("2d").drawImage(out,0,0);
   const le=exportLongEdge();
@@ -237,9 +259,20 @@ function exportLongEdge(){
   const v=parseInt($("sizeSel").value,10);
   if(v>0)return v;
   return Math.max(state.source.width,state.source.height);}
+function resizeCanvas(source,maxEdge){
+  const scale=Math.min(1,maxEdge/Math.max(source.width,source.height));
+  if(scale===1)return source;
+  const canvas=document.createElement("canvas");
+  canvas.width=Math.max(1,Math.round(source.width*scale));
+  canvas.height=Math.max(1,Math.round(source.height*scale));
+  const ctx=canvas.getContext("2d");
+  ctx.imageSmoothingQuality="high";
+  ctx.drawImage(source,0,0,canvas.width,canvas.height);
+  return canvas;}
 function drawOverlay(){
   const ov=$("overlayCanvas"),src=state.source;if(!src)return;
-  ov.width=src.width;ov.height=src.height;
+  const display=resizeCanvas(src,MAX_COMPOSITE_EDGE);
+  ov.width=display.width;ov.height=display.height;
   const ctx=ov.getContext("2d");ctx.clearRect(0,0,ov.width,ov.height);
   const pts=state.corners.map(p=>({x:p.x*ov.width,y:p.y*ov.height}));
   ctx.strokeStyle="#cfbcff";ctx.lineWidth=Math.max(2,ov.width/400);
@@ -249,14 +282,17 @@ function drawOverlay(){
     ctx.lineWidth=3;ctx.strokeStyle="#fff";ctx.stroke();});}
 function setSource(canvas,base){
   state.source=canvas;if(base)state.fileBase=base;
-  const sc=$("sourceCanvas");sc.width=canvas.width;sc.height=canvas.height;
-  sc.getContext("2d").drawImage(canvas,0,0);
+  const display=resizeCanvas(canvas,MAX_COMPOSITE_EDGE);
+  const sc=$("sourceCanvas");sc.width=display.width;sc.height=display.height;
+  sc.getContext("2d").drawImage(display,0,0);
   $("cornerCard").hidden=false;$("finishCard").hidden=false;$("exportCard").hidden=false;
   drawOverlay();schedulePreview();}
 async function handleSingleFile(file){
+  const request=++singleLoadRequest;
   $("singleStatus").textContent="読み込み中…";
   try{
     const{canvas,heicImages}=await loadImageFile(file);
+    if(request!==singleLoadRequest)return;
     state.fileBase=file.name.replace(/\.[^.]+$/,"")||"painting";
     if(heicImages&&heicImages.length>1)showHeicPanel(heicImages);
     else $("heicPanel").hidden=true;
@@ -265,7 +301,7 @@ async function handleSingleFile(file){
     setSource(canvas);
     $("singleStatus").textContent=file.name+"（"+canvas.width+"×"+canvas.height+"）を読み込みました。"+
       (detected?"四隅を自動検出しました（目安）。":"四隅は手で合わせてください。");
-  }catch(e){$("singleStatus").textContent="読み込めませんでした："+e.message;}}
+  }catch(e){if(request===singleLoadRequest)$("singleStatus").textContent="読み込めませんでした："+e.message;}}
 function showHeicPanel(images){
   const panel=$("heicPanel");panel.hidden=false;
   const primary=images.filter(i=>i.primary).length,aux=images.length-primary;
@@ -342,16 +378,26 @@ function stripPngMetadata(bytes){
     i+=len+12;if(type==="IEND")break;}
   return new Uint8Array(out);}
 async function downloadExport(){
-  const format=$("formatSel").value;
-  const out=renderOutput(exportLongEdge());if(!out)return;
-  const blob=await new Promise(r=>out.toBlob(r,"image/"+format,0.92));
-  let bytes=new Uint8Array(await blob.arrayBuffer());
-  bytes=format==="jpeg"?stripJpegMetadata(bytes):stripPngMetadata(bytes);
-  const suffix=state.preset==="custom"?"_finished":"_"+state.preset;
-  const a=document.createElement("a");
-  a.href=URL.createObjectURL(new Blob([bytes],{type:"image/"+format}));
-  a.download=state.fileBase+suffix+"."+(format==="jpeg"?"jpg":"png");
-  a.click();setTimeout(()=>URL.revokeObjectURL(a.href),4000);}
+  const button=$("downloadBtn"),status=$("exportStatus");
+  button.disabled=true;button.setAttribute("aria-busy","true");status.textContent="書き出し中…";
+  let objectUrl;
+  try{
+    const format=$("formatSel").value;
+    const out=renderOutput(exportLongEdge());if(!out)throw new Error("先に画像を読み込んでください。");
+    const blob=await new Promise(resolve=>out.toBlob(resolve,"image/"+format,0.92));
+    if(!blob)throw new Error("画像をエンコードできませんでした。サイズを小さくして再試行してください。");
+    let bytes=new Uint8Array(await blob.arrayBuffer());
+    bytes=format==="jpeg"?stripJpegMetadata(bytes):stripPngMetadata(bytes);
+    const suffix=state.preset==="custom"?"_finished":"_"+state.preset;
+    const a=document.createElement("a");
+    objectUrl=URL.createObjectURL(new Blob([bytes],{type:"image/"+format}));
+    a.href=objectUrl;
+    a.download=state.fileBase+suffix+"."+(format==="jpeg"?"jpg":"png");
+    a.click();status.textContent="画像を書き出しました。";
+  }catch(e){status.textContent="書き出せませんでした："+(e.message||"予期しないエラー");}
+  finally{
+    if(objectUrl)setTimeout(()=>URL.revokeObjectURL(objectUrl),4000);
+    button.disabled=false;button.removeAttribute("aria-busy");}}
 
 /* ---------- 特徴点追い込み（Harris + 正規化パッチ照合 + RANSAC） ---------- */
 function toGray(canvas,W){
@@ -440,8 +486,9 @@ function refineAlignment(refCanvas,imgCanvas){
   return{H,points:best.inliers.length,before,after,scale:W};}
 function warpByHomography(srcCanvas,H,outW,outH){
   /* H は長辺720換算座標系。実寸へスケール変換して適用 */
-  const s=outW/720;
-  const Hs=[H[0],H[1],H[2]*s,H[3],H[4],H[5]*s,H[6]/s,H[7]/s,H[8]];
+  const grayHeight=Math.max(1,Math.round(720*outH/outW));
+  const sx=outW/720,sy=outH/grayHeight;
+  const Hs=[H[0],H[1]*sx/sy,H[2]*sx,H[3]*sy/sx,H[4],H[5]*sy,H[6]/sx,H[7]/sy,H[8]];
   const inv=invertH(Hs);if(!inv)return srcCanvas;
   const out=document.createElement("canvas");out.width=outW;out.height=outH;
   const sd=srcCanvas.getContext("2d",{willReadFrequently:true}).getImageData(0,0,srcCanvas.width,srcCanvas.height).data;
@@ -460,23 +507,35 @@ function warpByHomography(srcCanvas,H,outW,outH){
 
 /* ---------- 複数枚合成 ---------- */
 const comp={items:[],result:null,warped:[]};
+function invalidateComposite(){
+  const hadResult=Boolean(comp.result||comp.warped.length);
+  comp.version=(comp.version||0)+1;
+  comp.result=null;comp.warped=[];
+  if(!hadResult)return;
+  $("sendToFinish").hidden=true;$("compPreview").hidden=true;
+  $("compStatus").textContent="合成条件が変更されました。再合成してください。";}
 function addCompItem(canvas,name){
   if(comp.items.length>=8)return;
+  const pixels=comp.items.reduce((sum,item)=>sum+item.canvas.width*item.canvas.height,0)+canvas.width*canvas.height;
+  if(pixels>MAX_COMPOSITE_PIXELS)return false;
+  invalidateComposite();
   const item={canvas,name,corners:autoDetectCorners(canvas)||defaultCorners(),dx:0,dy:0,resultText:""};
-  comp.items.push(item);renderCompItems();}
+  comp.items.push(item);renderCompItems();return true;}
 function renderCompItems(){
   const wrap=$("compItems");wrap.innerHTML="";
   comp.items.forEach((item,idx)=>{
     const div=document.createElement("div");div.className="comp-item";
-    div.innerHTML="<h3>"+(idx+1)+"枚目"+(idx===0?"（基準）":"")+"："+item.name+"</h3>"+
+    div.innerHTML="<h3></h3>"+
       "<div class='comp-stage'><canvas></canvas><canvas class='ov'></canvas></div>"+
-      "<div class='fine'><label>手動微調整 X <span>"+item.dx+"px</span><input type='range' min='-20' max='20' step='1' value='"+item.dx+"'></label>"+
-      "<label>手動微調整 Y <span>"+item.dy+"px</span><input type='range' min='-20' max='20' step='1' value='"+item.dy+"'></label></div>"+
+      "<div class='fine'><label>手動微調整 X <span></span><input type='range' min='-20' max='20' step='1'></label>"+
+      "<label>手動微調整 Y <span></span><input type='range' min='-20' max='20' step='1'></label></div>"+
       "<p class='note result'></p><button class='btn text remove'>この写真を外す</button>";
+    div.querySelector("h3").textContent=(idx+1)+"枚目"+(idx===0?"（基準）":"")+"："+item.name;
     const base=div.querySelector("canvas"),ov=div.querySelector(".ov");
-    base.width=item.canvas.width;base.height=item.canvas.height;
-    base.getContext("2d").drawImage(item.canvas,0,0);
-    const drawOv=()=>{ov.width=item.canvas.width;ov.height=item.canvas.height;
+    const display=resizeCanvas(item.canvas,MAX_COMPOSITE_EDGE);
+    base.width=display.width;base.height=display.height;
+    base.getContext("2d").drawImage(display,0,0);
+    const drawOv=()=>{ov.width=display.width;ov.height=display.height;
       const ctx=ov.getContext("2d");const pts=item.corners.map(p=>({x:p.x*ov.width,y:p.y*ov.height}));
       ctx.strokeStyle="#cfbcff";ctx.lineWidth=Math.max(2,ov.width/400);
       ctx.beginPath();pts.forEach((p,i)=>i?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y));ctx.closePath();ctx.stroke();
@@ -490,48 +549,68 @@ function renderCompItems(){
       let best=1e9;item.corners.forEach((c,i)=>{const d=Math.hypot(c.x-x,c.y-y);if(d<best){best=d;drag=i;}});
       if(best>0.18)drag=-1;else ov.setPointerCapture(e.pointerId);});
     ov.addEventListener("pointermove",e=>{if(drag<0)return;const r=ov.getBoundingClientRect();
-      item.corners[drag]={x:clamp((e.clientX-r.left)/r.width,0,1),y:clamp((e.clientY-r.top)/r.height,0,1)};drawOv();});
+      item.corners[drag]={x:clamp((e.clientX-r.left)/r.width,0,1),y:clamp((e.clientY-r.top)/r.height,0,1)};invalidateComposite();drawOv();});
     ov.addEventListener("pointerup",()=>drag=-1);
     const sliders=div.querySelectorAll("input[type=range]");
-    sliders[0].oninput=e=>{item.dx=+e.target.value;e.target.previousElementSibling.textContent=item.dx+"px";};
-    sliders[1].oninput=e=>{item.dy=+e.target.value;e.target.previousElementSibling.textContent=item.dy+"px";};
+    sliders[0].value=item.dx;sliders[0].previousElementSibling.textContent=item.dx+"px";
+    sliders[1].value=item.dy;sliders[1].previousElementSibling.textContent=item.dy+"px";
+    sliders[0].oninput=e=>{item.dx=+e.target.value;e.target.previousElementSibling.textContent=item.dx+"px";invalidateComposite();};
+    sliders[1].oninput=e=>{item.dy=+e.target.value;e.target.previousElementSibling.textContent=item.dy+"px";invalidateComposite();};
     div.querySelector(".result").textContent=item.resultText;
-    div.querySelector(".remove").onclick=()=>{comp.items.splice(idx,1);renderCompItems();};
+    div.querySelector(".remove").onclick=()=>{invalidateComposite();comp.items.splice(idx,1);renderCompItems();};
     wrap.append(div);});
   $("compControls").hidden=comp.items.length<2;
   $("runComposite").hidden=comp.items.length<2;}
-async function handleCompFiles(files){
-  const list=[...files].slice(0,8-comp.items.length);
+let compLoadQueue=Promise.resolve();
+function handleCompFiles(files){
+  const list=[...files];
+  compLoadQueue=compLoadQueue.then(()=>processCompFiles(list));
+  return compLoadQueue;}
+async function processCompFiles(list){
   $("compStatus").textContent="読み込み中…";
+  let skipped=0;
   for(const f of list){
-    try{const{canvas}=await loadImageFile(f);addCompItem(canvas,f.name);}
-    catch(e){$("compStatus").textContent=f.name+" を読み込めませんでした："+e.message;}}
-  $("compStatus").textContent=comp.items.length+"枚読み込み済み。各写真の四隅を合わせて「追い込んで合成する」を押してください。";}
+    if(comp.items.length>=8){skipped++;continue;}
+    try{
+      const{canvas}=await loadImageFile(f);
+      if(!addCompItem(canvas,f.name)){skipped++;$("compStatus").textContent=f.name+" は合計画素数の上限を超えるため追加できません。";}
+    }catch(e){skipped++;$("compStatus").textContent=f.name+" を読み込めませんでした："+e.message;}}
+  $("compStatus").textContent=comp.items.length+"枚読み込み済み。"+
+    (skipped?" "+skipped+"枚は上限または読み込みエラーのため追加できませんでした。":"")+
+    "各写真の四隅を合わせて「追い込んで合成する」を押してください。";}
 function runComposite(){
   if(comp.items.length<2)return;
+  invalidateComposite();
+  const version=comp.version;
   $("compStatus").textContent="位置合わせと合成中…";
   setTimeout(()=>{
-    const ref=comp.items[0];
-    const aspect=quadAspect(ref.corners,ref.canvas.width,ref.canvas.height);
-    const W=1000,H=Math.round(1000/aspect);
-    const warped=comp.items.map(item=>{
-      const c=document.createElement("canvas");c.width=W;c.height=H;
-      warpQuad(item.canvas,item.corners,{x:0,y:0,w:W,h:H},c,"#000000");
-      if(item.dx||item.dy){const t=document.createElement("canvas");t.width=W;t.height=H;
-        const tc=t.getContext("2d");tc.fillStyle="#000";tc.fillRect(0,0,W,H);
-        tc.drawImage(c,item.dx*(W/720),item.dy*(W/720));return t;}
-      return c;});
-    comp.items.forEach((item,i)=>{
-      if(i===0){item.resultText="基準写真";return;}
-      const r=refineAlignment(warped[0],warped[i]);
-      if(r){warped[i]=warpByHomography(warped[i],r.H,W,H);
-        item.resultText="特徴点"+r.points+"点、ずれ "+r.before.toFixed(1)+"px → "+r.after.toFixed(1)+"px（長辺720px換算）";}
-      else item.resultText="特徴点で追い込めなかったため、四隅のみで合成しました（模様の少ない絵では起こります）";});
-    comp.warped=warped;
-    comp.result=compositeCanvases(warped,$("compMethod").value);
-    renderCompItems();showCompPreview();
-    $("sendToFinish").hidden=false;
-    $("compStatus").textContent="合成できました。表示切替で重ね・差分も確認できます。";
+    if(version!==comp.version)return;
+    try{
+      const ref=comp.items[0];
+      const aspect=quadAspect(ref.corners,ref.canvas.width,ref.canvas.height);
+      const W=1000,H=Math.round(1000/aspect);
+      if(!Number.isFinite(H)||H<1||W*H>MAX_IMAGE_PIXELS)
+        throw new Error("四隅の比率が極端なため合成できません。四隅を確認してください。");
+      const warped=comp.items.map(item=>{
+        const c=document.createElement("canvas");c.width=W;c.height=H;
+        const source=resizeCanvas(item.canvas,MAX_COMPOSITE_EDGE);
+        warpQuad(source,item.corners,{x:0,y:0,w:W,h:H},c,"#000000");
+        if(item.dx||item.dy){const t=document.createElement("canvas");t.width=W;t.height=H;
+          const tc=t.getContext("2d");tc.fillStyle="#000";tc.fillRect(0,0,W,H);
+          tc.drawImage(c,item.dx*(W/720),item.dy*(W/720));return t;}
+        return c;});
+      comp.items.forEach((item,i)=>{
+        if(i===0){item.resultText="基準写真";return;}
+        const r=refineAlignment(warped[0],warped[i]);
+        if(r){warped[i]=warpByHomography(warped[i],r.H,W,H);
+          item.resultText="特徴点"+r.points+"点、ずれ "+r.before.toFixed(1)+"px → "+r.after.toFixed(1)+"px（長辺720px換算）";}
+        else item.resultText="特徴点で追い込めなかったため、四隅のみで合成しました（模様の少ない絵では起こります）";});
+      comp.warped=warped;
+      comp.result=compositeCanvases(warped,$("compMethod").value);
+      renderCompItems();showCompPreview();
+      $("sendToFinish").hidden=false;
+      $("compStatus").textContent="合成できました。表示切替で重ね・差分も確認できます。";
+    }catch(e){invalidateComposite();$("compStatus").textContent="合成できませんでした："+(e.message||"予期しないエラー");}
   },30);}
 function compositeCanvases(canvases,method){
   const W=canvases[0].width,H=canvases[0].height;
@@ -599,7 +678,7 @@ function makeSamples(){
     [{x:.14,y:.15},{x:.87,y:.12},{x:.89,y:.86},{x:.12,y:.88}],
     [{x:.16,y:.13},{x:.85,y:.16},{x:.87,y:.88},{x:.14,y:.85}],
     [{x:.13,y:.17},{x:.88,y:.14},{x:.86,y:.84},{x:.15,y:.87}]];
-  comp.items=[];
+  comp.items=[];invalidateComposite();
   cornerSets.forEach((corners,i)=>{
     const photo=document.createElement("canvas");photo.width=W;photo.height=H;
     const ctx=photo.getContext("2d");ctx.fillStyle="#cfc8bd";ctx.fillRect(0,0,W,H);
@@ -654,7 +733,7 @@ ADJUST_DEFS.forEach(([key,label,min,max])=>{
   lab.append(input);$("adjustSliders").append(lab);sliderEls[key]={input,label:lab.querySelector("span")};});
 function syncAdjustUI(){Object.keys(sliderEls).forEach(k=>{
   sliderEls[k].input.value=adjust[k];sliderEls[k].label.textContent=adjust[k];});}
-$("autoAdjust").onclick=()=>{if(state.source){autoAdjustValues(renderOutput(600)||state.source);schedulePreview();}};
+$("autoAdjust").onclick=()=>{if(state.source){const source=resizeCanvas(state.source,MAX_COMPOSITE_EDGE);autoAdjustValues(renderOutput(600,source)||source);schedulePreview();}};
 $("resetAdjust").onclick=()=>{ADJUST_DEFS.forEach(d=>adjust[d[0]]=d[4]);syncAdjustUI();schedulePreview();};
 $("compareToggle").onchange=e=>{state.compare=e.target.checked;updatePreview();};
 $("previewCanvas").addEventListener("pointerdown",()=>{if(state.source){state.compare=true;updatePreview();}});

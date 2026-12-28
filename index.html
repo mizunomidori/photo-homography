@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' blob: 'wasm-unsafe-eval'; connect-src 'self' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com https://cdn.jsdelivr.net; font-src https://fonts.gstatic.com https://cdn.jsdelivr.net data:; img-src 'self' data: blob:; object-src 'none'; base-uri 'self'; form-action 'self'">
 <title>油絵写真仕上げ | photo-homography</title>
 <meta name="description" content="油絵写真の正対補正・色調整・SNS書き出し・複数枚合成によるテカリ抑制。ブラウザ内処理のみ、AI不使用。">
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -104,6 +105,7 @@
       <p class="note" id="exportInfo"></p>
       <p class="note"><span class="mdi mdi-map-marker-off-outline"></span> EXIF等のメタデータは含みません（canvasから新規生成し、生成後もメタデータ部分を除去します）。撮影場所・日時・機種は引き継がれません。</p>
       <button id="downloadBtn" class="btn filled"><span class="mdi mdi-download-outline"></span> ダウンロード</button>
+      <p id="exportStatus" class="status" role="status" aria-live="polite"></p>
     </div>
   </section>
 
